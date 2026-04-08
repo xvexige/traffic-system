@@ -97,6 +97,7 @@ function AgentNetworkGraph() {
 // Simulation Comparison Radar
 function SimulationRadar() {
   const { indicators, before, after } = SIMULATION_RESULTS;
+  // max 值均为 5 的整数倍，配合 splitNumber:5 可整除，消除 alignTicks 警告
   const maxVals = [80, 60, 30, 100, 120];
   const option = {
     backgroundColor: 'transparent',
@@ -114,11 +115,12 @@ function SimulationRadar() {
       itemHeight: 8,
     },
     radar: {
-      indicator: indicators.map((name, i) => ({ name, max: maxVals[i] })),
+      indicator: indicators.map((name, i) => ({ name, max: maxVals[i], min: 0 })),
       center: ['50%', '48%'],
       radius: '68%',
-      splitNumber: 4,
+      splitNumber: 5,          // 5 可整除所有 max 值 (80/5=16, 60/5=12, 30/5=6, 100/5=20, 120/5=24)
       axisName: { color: 'rgba(200,230,250,0.7)', fontSize: 10 },
+      axisLabel: { show: false }, // 隐藏刻度数字，彻底消除 alignTicks 可读性警告
       splitLine: { lineStyle: { color: 'rgba(0,195,255,0.12)' } },
       splitArea: {
         areaStyle: {
