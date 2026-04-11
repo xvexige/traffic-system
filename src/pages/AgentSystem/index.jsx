@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import ReactECharts from 'echarts-for-react';
 import MarkdownContent from '../../components/MarkdownContent';
-import { generateSystemLogs } from '../../data/trafficData';
 
 const BACKEND_URL = 'http://localhost:8000';
 
@@ -147,6 +146,10 @@ function stageStateFromIndex(stageIndex, progress = 8) {
   });
 }
 
+function buildIdleStages() {
+  return STAGE_TEMPLATES.map(stage => ({ ...stage, progress: 0, status: 'pending' }));
+}
+
 function taskTemplate(agentId, stageId, scenario) {
   const title = scenario.title;
   const map = {
@@ -282,24 +285,264 @@ function workflowEventsToUiEvents(coordinationEvents) {
   }));
 }
 
+function formatDurationMs(ms) {
+  const value = Number(ms);
+  if (!Number.isFinite(value)) return '—';
+  if (value <= 0) return '0ms';
+  if (value < 1) return `${value.toFixed(3)}ms`;
+  if (value < 10) return `${value.toFixed(2)}ms`;
+  if (value < 100) return `${value.toFixed(1)}ms`;
+  if (value < 1000) return `${value.toFixed(0)}ms`;
+  if (value < 10000) return `${(value / 1000).toFixed(2)}s`;
+  return `${(value / 1000).toFixed(1)}s`;
+}
+
+function formatRiskItem(risk) {
+  if (risk == null) return '未提供风险信息';
+  if (typeof risk === 'string') return risk;
+  if (typeof risk !== 'object') return String(risk);
+
+  const parts = [];
+  if (risk.level) parts.push(`[${risk.level}]`);
+  parts.push(risk.item || risk.title || risk.name || `风险 ${risk.id || ''}`.trim());
+  if (risk.mitigation) parts.push(`缓解：${risk.mitigation}`);
+  if (risk.owner) parts.push(`责任：${risk.owner}`);
+  return parts.filter(Boolean).join('；');
+}
+
+function escapeHtml(text) {
+  return String(text ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function renderInlineMarkdown(text) {
+  return escapeHtml(text)
+    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/\*(.+?)\*/g, '<em>$1</em>')
+    .replace(/`(.+?)`/g, '<code>$1</code>');
+}
+
+function markdownToSimpleHtml(markdown) {
+  const lines = String(markdown || '').replace(/\r\n/g, '\n').split('\n');
+  const parts = [];
+  let inList = false;
+  let inCode = false;
+
+  const closeList = () => {
+    if (inList) {
+      parts.push('</ul>');
+      inList = false;
+    }
+  };
+
+  for (const line of lines) {
+    if (line.startsWith('```')) {
+      closeList();
+      if (!inCode) {
+        parts.push('<pre><code>');
+        inCode = true;
+      } else {
+        parts.push('</code></pre>');
+        inCode = false;
+      }
+      continue;
+    }
+
+    if (inCode) {
+      parts.push(`${escapeHtml(line)}\n`);
+      continue;
+    }
+
+    const heading = line.match(/^(#{1,6})\s+(.*)$/);
+    if (heading) {
+      closeList();
+      const level = heading[1].length;
+      parts.push(`<h${level}>${renderInlineMarkdown(heading[2])}</h${level}>`);
+      continue;
+    }
+
+    const list = line.match(/^[-*]\s+(.*)$/);
+    if (list) {
+      if (!inList) {
+        parts.push('<ul>');
+        inList = true;
+      }
+      parts.push(`<li>${renderInlineMarkdown(list[1])}</li>`);
+      continue;
+    }
+
+    if (!line.trim()) {
+      closeList();
+      parts.push('<div class="report-gap"></div>');
+      continue;
+    }
+
+    closeList();
+    parts.push(`<p>${renderInlineMarkdown(line)}</p>`);
+  }
+
+  closeList();
+  if (inCode) parts.push('</code></pre>');
+  return parts.join('');
+}
+
+function buildCoordinationMarkdown(workflow) {
+  if (!workflow) return '';
+  const objectives = Array.isArray(workflow.coordination_objectives) ? workflow.coordination_objectives : [];
+  const actions = Array.isArray(workflow.agent_actions) ? workflow.agent_actions : [];
+  const risks = Array.isArray(workflow.risk_register) ? workflow.risk_register : [];
+  const contract = workflow.coordination_contract || {};
+  const kpi = workflow.kpi_projection || {};
+  const before = kpi.before || {};
+  const after = kpi.after || {};
+  const sections = [
+    `# 协同产出报告`,
+    ``,
+    `- 任务ID：${workflow.mission_id || '未提供'}`,
+    `- 共识评分：${workflow.consensus_score ?? '未提供'}`,
+    `- 修订轮次：${workflow.revision_round ?? 0}`,
+    ``,
+  ];
+
+  if (objectives.length) {
+    sections.push(`## 协同目标`);
+    objectives.forEach(item => sections.push(`- ${item}`));
+    sections.push('');
+  }
+
+  sections.push(`## 协同契约`);
+  [
+    ['提速目标', contract.target_speed_gain_pct, '%'],
+    ['拥堵下降', contract.target_congestion_drop_pct, '%'],
+    ['延误下降', contract.target_delay_drop_pct, '%'],
+    ['匝道上限', contract.max_ramp_drop_pct, '%'],
+    ['绿信比下限', contract.min_signal_green_ext_pct, '%'],
+    ['公交运力下限', contract.min_transit_boost_pct, '%'],
+  ].forEach(([label, value, unit]) => {
+    if (value != null && value !== '') sections.push(`- ${label}：${value}${unit}`);
+  });
+  if (Array.isArray(contract.hard_constraints) && contract.hard_constraints.length) {
+    sections.push(`- 硬约束：${contract.hard_constraints.join('；')}`);
+  }
+  sections.push('');
+
+  if (actions.length) {
+    sections.push(`## 各专业动作`);
+    actions.forEach(item => {
+      sections.push(`- **${item.agent || 'agent'}**：${item.title || '动作'}${item.detail ? ` - ${item.detail}` : ''}`);
+    });
+    sections.push('');
+  }
+
+  if (before.avg_speed_mph != null || after.avg_speed_mph != null) {
+    sections.push(`## KPI 投影`);
+    sections.push(`- 均速：${before.avg_speed_mph ?? '—'} -> ${after.avg_speed_mph ?? '—'} mph`);
+    sections.push(`- 拥堵：${before.congestion_pct ?? '—'} -> ${after.congestion_pct ?? '—'} %`);
+    sections.push(`- 延误：${before.delay_min ?? '—'} -> ${after.delay_min ?? '—'} min`);
+    sections.push('');
+  }
+
+  if (workflow.critique || risks.length) {
+    sections.push(`## Critic 评估`);
+    if (workflow.critique) sections.push(workflow.critique, '');
+    if (risks.length) {
+      sections.push(`### 风险清单`);
+      risks.forEach(item => {
+        sections.push(`- [${item.level || 'risk'}] ${item.item || '未命名风险'}${item.mitigation ? `；缓解：${item.mitigation}` : ''}`);
+      });
+      sections.push('');
+    }
+  }
+
+  if (workflow.executive_summary) {
+    sections.push(`## 执行摘要`, workflow.executive_summary, '');
+  }
+
+  if (workflow.final_report) {
+    sections.push(`## Markdown 报告`, workflow.final_report);
+  }
+
+  return sections.join('\n');
+}
+
+function buildExportHtml(title, markdown, missionId) {
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>${escapeHtml(title)}</title>
+  <style>
+    body { font-family: "Microsoft YaHei", "PingFang SC", sans-serif; color: #102033; padding: 32px; line-height: 1.75; }
+    h1,h2,h3,h4 { color: #0a5b8f; margin: 18px 0 10px; }
+    p, li { font-size: 14px; }
+    ul { padding-left: 20px; }
+    code { background: #eef5fb; padding: 2px 6px; border-radius: 4px; }
+    pre { background: #eef5fb; padding: 12px; border-radius: 8px; overflow: auto; }
+    .meta { margin-bottom: 18px; color: #456; font-size: 13px; }
+    .report-gap { height: 8px; }
+    @media print { body { padding: 16px; } }
+  </style>
+</head>
+<body>
+  <h1>${escapeHtml(title)}</h1>
+  <div class="meta">任务ID：${escapeHtml(missionId || '未提供')}</div>
+  ${markdownToSimpleHtml(markdown)}
+</body>
+</html>`;
+}
+
+function downloadBlob(filename, content, type) {
+  const blob = content instanceof Blob ? content : new Blob([content], { type });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 1200);
+}
+
+function normalizeMissionDetailPayload(payload) {
+  if (!payload) return { workflow_state: {}, hitl_decisions: [] };
+  const workflow = payload.result || {};
+  const trace = Array.isArray(payload.trace) ? payload.trace : Array.isArray(workflow._node_trace) ? workflow._node_trace : [];
+  return {
+    workflow_state: { ...workflow, _node_trace: trace },
+    llm_enhanced_report: workflow.executive_summary || '',
+    hitl_decisions: payload.hitl_decisions || [],
+    _meta: {
+      created_at: payload.created_at || null,
+      mission_id: payload.mission_id || null,
+      dataset: payload.dataset || null,
+      scenario: payload.scenario || null,
+      source: 'history',
+    },
+  };
+}
+
 function buildInitialState(scenarioId = SCENARIOS[0].id) {
   const scenario = getScenarioById(scenarioId);
   return {
-    scenarioId: scenario.id, running: true, tickMs: 1800, cycle: 1,
-    stageIndex: 0, stages: stageStateFromIndex(0, 10),
-    agents: buildInitialAgents(scenario), events: buildInitialEvents(),
+    scenarioId: scenario.id, running: false, tickMs: 1800, cycle: 1,
+    stageIndex: 0, stages: buildIdleStages(),
+    agents: buildInitialAgents(scenario), events: [],
     selectedAgent: 'orchestrator',
-    consensusScore: Number((85 + Math.random() * 6).toFixed(1)),
+    consensusScore: 0,
     kpi: { speed: scenario.avgSpeed[0], congestion: scenario.baselineCongestion, delay: scenario.baselineDelay, throughput: scenario.baselineThroughput, targetSpeedGain: 16, targetCongestionDrop: 20 },
-    backend: { loading: false, error: '', result: null, updatedAt: null, streaming: false, streamNodes: [] },
+    backend: { loading: false, error: '', result: null, updatedAt: null, streaming: false, streamNodes: [], overview: null },
     ws: { connected: false, lastEventAt: null, reconnecting: false },
     innerTab: 0,
     hitl: { decisions: [], pendingRisks: [] },
     chat: { messages: [], streaming: false },
-    trace: { entries: buildInitialTraceEntries(), selectedNode: null, fromBackend: false },
+    trace: { entries: [], selectedNode: null, fromBackend: false },
     missionHistory: [],
     /** 为 true 时阶段条/拓扑上的数值为演示动画；后端跑完后冻结为 false，避免「假编排」误导 */
-    coordinationDemo: true,
+    coordinationDemo: false,
   };
 }
 
@@ -308,8 +551,16 @@ function buildInitialState(scenarioId = SCENARIOS[0].id) {
 // ============================================================
 function dashboardReducer(state, action) {
   switch (action.type) {
-    case 'RESET_SCENARIO':
-      return { ...buildInitialState(action.scenarioId), ws: state.ws, innerTab: state.innerTab };
+    case 'RESET_SCENARIO': {
+      const next = buildInitialState(action.scenarioId);
+      return {
+        ...next,
+        ws: state.ws,
+        innerTab: state.innerTab,
+        missionHistory: state.missionHistory,
+        backend: { ...next.backend, overview: state.backend.overview },
+      };
+    }
     case 'TOGGLE_RUNNING':
       return { ...state, running: !state.running };
     case 'SET_TICK':
@@ -358,8 +609,42 @@ function dashboardReducer(state, action) {
       return { ...state, chat: { ...state.chat, messages: msgs, streaming: false } };
     }
 
-    case 'BACKEND_START':
-      return { ...state, backend: { ...state.backend, loading: true, error: '', streaming: false, streamNodes: [] } };
+    case 'OVERVIEW_LOADED':
+      return { ...state, backend: { ...state.backend, overview: action.payload || null } };
+
+    case 'BACKEND_START': {
+      const scenario = getScenarioById(state.scenarioId);
+      return {
+        ...state,
+        running: false,
+        coordinationDemo: false,
+        backend: {
+          ...state.backend,
+          loading: true,
+          error: '',
+          result: null,
+          updatedAt: null,
+          streaming: false,
+          streamNodes: [],
+        },
+        stageIndex: 0,
+        stages: buildIdleStages(),
+        cycle: 1,
+        consensusScore: 0,
+        kpi: {
+          speed: scenario.avgSpeed[0],
+          congestion: scenario.baselineCongestion,
+          delay: scenario.baselineDelay,
+          throughput: scenario.baselineThroughput,
+          targetSpeedGain: 16,
+          targetCongestionDrop: 20,
+        },
+        agents: buildInitialAgents(scenario),
+        events: [],
+        hitl: { decisions: [], pendingRisks: [], allRisks: [] },
+        trace: { ...state.trace, entries: [], selectedNode: null, fromBackend: false },
+      };
+    }
 
     case 'STREAM_NODE_EVENT': {
       // 单个节点完成事件（来自 /run/stream SSE）
@@ -374,13 +659,33 @@ function dashboardReducer(state, action) {
         status: 'completed',
       };
       const existingNodes = state.backend.streamNodes || [];
-      const updatedNodes = [...existingNodes.filter(e => e.node !== node), entry];
-      return { ...state, backend: { ...state.backend, streaming: true, streamNodes: updatedNodes } };
+      const updatedNodes = [...existingNodes.filter(e => e.node !== node), entry]
+        .sort((a, b) => (a.startMs || 0) - (b.startMs || 0));
+      const traceEntries = updatedNodes.map(item => ({
+        ...item,
+        node: dagNodeIdFromTraceNode(item.node),
+        label: NODE_LABEL_MAP[item.node] || NODE_LABEL_MAP[dagNodeIdFromTraceNode(item.node)] || item.label,
+      }));
+      const streamWorkflow = {
+        _node_trace: updatedNodes.map(item => ({
+          node: item.node,
+          status: item.status,
+          start_ms: item.startMs,
+          duration_ms: item.durationMs,
+        })),
+      };
+      return {
+        ...state,
+        backend: { ...state.backend, streaming: true, streamNodes: updatedNodes },
+        trace: { ...state.trace, entries: traceEntries, fromBackend: true },
+        stages: buildStagesFromWorkflowTrace(streamWorkflow) || state.stages,
+        stageIndex: deriveStageIndexFromWorkflow(streamWorkflow) ?? state.stageIndex,
+      };
     }
 
     case 'BACKEND_SUCCESS': {
       const payload = action.payload || {};
-      const workflow = payload.workflow_state || {};
+      const workflow = payload.workflow_state || payload.result || {};
       const workflowActions = Array.isArray(workflow.agent_actions) ? workflow.agent_actions : [];
       const agentMap = { signal: 'signal', traffic_control: 'traffic', transit: 'transit', travel_service: 'travel', planner: 'orchestrator', orchestrator: 'orchestrator' };
       const nextAgents = state.agents.map(agent => {
@@ -394,7 +699,14 @@ function dashboardReducer(state, action) {
       }
       const consensus = Number(workflow.consensus_score);
       const riskRegister = Array.isArray(workflow.risk_register) ? workflow.risk_register : [];
-      const pendingRisks = riskRegister.filter(r => !state.hitl.decisions.some(d => d.riskId === r.id));
+      const backendDecisions = (payload.hitl_decisions || []).map(d => ({
+        riskId: d.riskId || d.risk_id,
+        action: d.action,
+        reason: d.reason || '',
+        ts: d.ts || (d.decided_at ? d.decided_at.slice(11, 19) : new Date().toTimeString().slice(0, 8)),
+      }));
+      const decisionSource = backendDecisions.length ? backendDecisions : state.hitl.decisions;
+      const pendingRisks = riskRegister.filter(r => !decisionSource.some(d => d.riskId === r.id));
 
       // 从后端真实 _node_trace 构建执行轨迹
       const rawTrace = Array.isArray(workflow._node_trace) ? workflow._node_trace : [];
@@ -430,8 +742,20 @@ function dashboardReducer(state, action) {
         agents: nextAgents,
         kpi: nextKpi,
         consensusScore: Number.isFinite(consensus) ? consensus : state.consensusScore,
-        backend: { loading: false, error: '', result: payload, updatedAt: new Date().toISOString(), streaming: false, streamNodes: [] },
-        hitl: { ...state.hitl, pendingRisks, allRisks: riskRegister },
+        backend: {
+          ...state.backend,
+          loading: false,
+          error: '',
+          result: {
+            workflow_state: workflow,
+            llm_enhanced_report: payload.llm_enhanced_report || '',
+            _meta: payload._meta || state.backend.result?._meta || null,
+          },
+          updatedAt: new Date().toISOString(),
+          streaming: false,
+          streamNodes: [],
+        },
+        hitl: { ...state.hitl, pendingRisks, allRisks: riskRegister, decisions: decisionSource },
         trace: { ...state.trace, entries: traceEntries, fromBackend: traceFromBackend },
         stages: stagesFromWf || state.stages,
         stageIndex: nextStageIndex ?? state.stageIndex,
@@ -461,13 +785,13 @@ function dashboardReducer(state, action) {
       const scenario = getScenarioById(state.scenarioId);
       return {
         ...state,
-        coordinationDemo: true,
-        running: true,
-        backend: { loading: false, error: '', result: null, updatedAt: null, streaming: false, streamNodes: [] },
+        coordinationDemo: false,
+        running: false,
+        backend: { ...state.backend, loading: false, error: '', result: null, updatedAt: null, streaming: false, streamNodes: [] },
         stageIndex: 0,
-        stages: stageStateFromIndex(0, 10),
+        stages: buildIdleStages(),
         cycle: 1,
-        consensusScore: Number((85 + Math.random() * 6).toFixed(1)),
+        consensusScore: 0,
         kpi: {
           speed: scenario.avgSpeed[0],
           congestion: scenario.baselineCongestion,
@@ -477,9 +801,9 @@ function dashboardReducer(state, action) {
           targetCongestionDrop: 20,
         },
         agents: buildInitialAgents(scenario),
-        events: buildInitialEvents(),
+        events: [],
         hitl: { decisions: [], pendingRisks: [], allRisks: [] },
-        trace: { entries: buildInitialTraceEntries(), selectedNode: null, fromBackend: false },
+        trace: { entries: [], selectedNode: null, fromBackend: false },
       };
     }
 
@@ -741,6 +1065,7 @@ function LangGraphDAG({ stageIndex, stages, backendResult, cycle, traceCompleted
   const seqNodeIds = ['start', 'intake_agent', 'planner_agent', 'signal_agent', 'traffic_agent', 'transit_agent', 'travel_agent', 'simulation_agent', 'critic_agent'];
 
   return (
+    <>
     <div style={{ width: '100%', height: '100%', overflow: 'auto', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
       <style>{`
         @keyframes lg-pulse {
@@ -826,20 +1151,104 @@ function LangGraphDAG({ stageIndex, stages, backendResult, cycle, traceCompleted
         ))}
       </div>
     </div>
+    {false && (
+      <div style={{ position: 'fixed', inset: 0, zIndex: 1200, background: 'rgba(0, 8, 20, 0.78)', backdropFilter: 'blur(4px)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 }}>
+        <div className="panel panel-glow-green" style={{ width: 'min(1380px, calc(100vw - 48px))', maxHeight: 'calc(100vh - 48px)', display: 'flex', flexDirection: 'column', overflow: 'hidden', boxShadow: '0 24px 80px rgba(0,0,0,0.55)' }}>
+          <div className="panel-header" style={{ padding: '12px 14px' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+              <span className="panel-title">协同产出详情</span>
+              <span style={{ fontSize: 10, color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>{workflow?.mission_id || '—'}</span>
+            </div>
+            <div style={{ marginLeft: 'auto', display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button type="button" onClick={handleExportMarkdown} style={{ ...exportButtonStyle, color: '#00ffc8', background: 'rgba(0,255,200,0.1)', border: '1px solid rgba(0,255,200,0.28)' }}>导出 .md</button>
+              <button type="button" onClick={handleExportWord} style={{ ...exportButtonStyle, color: '#7ab8d8', background: 'transparent', border: '1px solid rgba(122,184,216,0.35)' }}>导出 Word(.doc)</button>
+              <button type="button" onClick={handleExportPdf} style={{ ...exportButtonStyle, color: '#ffd700', background: 'rgba(255,213,0,0.08)', border: '1px solid rgba(255,213,0,0.28)' }}>导出 PDF</button>
+              <button type="button" onClick={() => setDetailOpen(false)} style={{ ...exportButtonStyle, color: '#ff8c8c', background: 'rgba(255,59,59,0.08)', border: '1px solid rgba(255,59,59,0.28)' }}>关闭</button>
+            </div>
+          </div>
+          <div style={{ flex: 1, minHeight: 0, overflow: 'auto', padding: '12px 14px', display: 'grid', gridTemplateColumns: 'minmax(0,1.2fr) minmax(320px,0.8fr)', gap: 12 }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minHeight: 0 }}>
+              <div style={{ padding: '10px 12px', borderRadius: 8, border: '1px solid rgba(0,195,255,0.14)', background: 'rgba(0,195,255,0.04)' }}>
+                <div style={{ fontSize: 11, color: '#00c3ff', fontWeight: 700, marginBottom: 8 }}>协同目标</div>
+                {objectives.length > 0 ? (
+                  <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12, color: 'var(--text-primary)', lineHeight: 1.7 }}>
+                    {objectives.map((o, i) => <li key={i}>{o}</li>)}
+                  </ul>
+                ) : (
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>当前任务未返回协同目标。</div>
+                )}
+              </div>
+              <div style={{ flex: 1, minHeight: 320, padding: '10px 12px', borderRadius: 8, border: '1px solid rgba(0,255,200,0.14)', background: 'rgba(0,10,24,0.58)', overflow: 'auto' }}>
+                <div style={{ fontSize: 11, color: '#00ffc8', fontWeight: 700, marginBottom: 8 }}>Markdown 报告</div>
+                {finalReport ? <MarkdownContent>{finalReport}</MarkdownContent> : <pre style={{ margin: 0, whiteSpace: 'pre-wrap', color: 'var(--text-secondary)' }}>{exportMarkdown}</pre>}
+              </div>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minHeight: 0 }}>
+              <div style={{ padding: '10px 12px', borderRadius: 8, border: '1px solid rgba(0,195,255,0.14)', background: 'rgba(0,195,255,0.04)' }}>
+                <div style={{ fontSize: 11, color: '#00c3ff', fontWeight: 700, marginBottom: 8 }}>协同契约</div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  {chip('提速目标', contract.target_speed_gain_pct, '%')}
+                  {chip('拥堵下降', contract.target_congestion_drop_pct, '%')}
+                  {chip('延误下降', contract.target_delay_drop_pct, '%')}
+                  {chip('匝道上限', contract.max_ramp_drop_pct, '%')}
+                  {chip('绿信比下限', contract.min_signal_green_ext_pct, '%')}
+                  {chip('公交运力下限', contract.min_transit_boost_pct, '%')}
+                </div>
+                {Array.isArray(contract.hard_constraints) && contract.hard_constraints.length > 0 && (
+                  <div style={{ marginTop: 8, fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.65 }}>硬约束：{contract.hard_constraints.join('；')}</div>
+                )}
+              </div>
+              <div style={{ padding: '10px 12px', borderRadius: 8, border: '1px solid rgba(0,195,255,0.14)', background: 'rgba(0,195,255,0.04)' }}>
+                <div style={{ fontSize: 11, color: '#00c3ff', fontWeight: 700, marginBottom: 8 }}>动作清单</div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 260, overflow: 'auto' }}>
+                  {actions.length > 0 ? actions.map(actionCard) : <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>当前任务未返回专业动作。</div>}
+                </div>
+              </div>
+              <div style={{ padding: '10px 12px', borderRadius: 8, border: '1px solid rgba(0,195,255,0.14)', background: 'rgba(0,195,255,0.04)' }}>
+                <div style={{ fontSize: 11, color: '#00c3ff', fontWeight: 700, marginBottom: 8 }}>结果摘要</div>
+                <div style={{ display: 'grid', gap: 8 }}>
+                  <div style={{ fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.65 }}>
+                    <strong style={{ color: '#7ab8d8' }}>执行摘要：</strong>{execSummary || brief || '—'}
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2,minmax(0,1fr))', gap: 8 }}>
+                    <div style={{ padding: '8px 9px', borderRadius: 6, background: 'rgba(0,10,24,0.42)', fontSize: 10.5, color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)' }}>
+                      均速 {before.avg_speed_mph ?? '—'} {'->'} {after.avg_speed_mph ?? '—'} mph
+                    </div>
+                    <div style={{ padding: '8px 9px', borderRadius: 6, background: 'rgba(0,10,24,0.42)', fontSize: 10.5, color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)' }}>
+                      拥堵 {before.congestion_pct ?? '—'} {'->'} {after.congestion_pct ?? '—'} %
+                    </div>
+                  </div>
+                  <div style={{ padding: '8px 9px', borderRadius: 6, background: 'rgba(255,213,0,0.05)', border: '1px solid rgba(255,213,0,0.18)' }}>
+                    <div style={{ fontSize: 10.5, color: '#ffd700', fontWeight: 700, marginBottom: 6 }}>Critic / 风险</div>
+                    {critique && <div style={{ fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.65 }}>{critique}</div>}
+                    {risks.length > 0 && (
+                      <ul style={{ margin: '8px 0 0', paddingLeft: 18, fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.6 }}>
+                        {risks.map((risk, idx) => <li key={`${risk.id || idx}-${idx}`}>{formatRiskItem(risk)}</li>)}
+                      </ul>
+                    )}
+                    {!critique && risks.length === 0 && <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>当前任务未返回风险项。</div>}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    )}
+    </>
   );
 }
 
 // ============================================================
 // STAGE BOARD
 // ============================================================
-function StageBoard({ stages, cycle, tickMs }) {
-  const cadence = Math.round(1000 / tickMs * 10) / 10;
+function StageBoard({ stages, cycle }) {
   return (
     <div style={{ height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
       <div className="panel-header">
         <span className="panel-title">协同编排管线</span>
         <span style={{ marginLeft: 'auto', fontSize: 10, color: 'var(--text-muted)' }}>
-          第 {cycle} 轮 · {cadence} step/s
+          第 {cycle} 轮 · 来自 workflow trace
         </span>
       </div>
       <div style={{ flex: 1, minHeight: 0, overflow: 'auto', padding: '8px 10px' }}>
@@ -1036,11 +1445,24 @@ function EventTimelinePanel({ events }) {
 // ============================================================
 // WORKBENCH PANEL
 // ============================================================
-function WorkbenchPanel({ state, scenario, onScenarioChange, onToggleRunning, onTickChange, onRunBackend, onRunStream, missionHistory, onClearBackend }) {
+function WorkbenchPanel({
+  state,
+  scenario,
+  onScenarioChange,
+  onRunBackend,
+  onRunStream,
+  missionHistory,
+  onClearBackend,
+  onLoadMission,
+  onRefreshOverview,
+  onRefreshHistory,
+}) {
   const backend = state.backend;
   const workflow = backend.result?.workflow_state || {};
   const workflowActions = Array.isArray(workflow.agent_actions) ? workflow.agent_actions : [];
   const summary = workflow.executive_summary || backend.result?.llm_enhanced_report || '';
+  const overview = backend.overview?.summary || {};
+  const capabilities = backend.overview?.capabilities || [];
   const [showHistory, setShowHistory] = useState(false);
 
   return (
@@ -1048,7 +1470,7 @@ function WorkbenchPanel({ state, scenario, onScenarioChange, onToggleRunning, on
       <div className="panel-header">
         <span className="panel-title">协同指挥台</span>
         {backend.result && onClearBackend && (
-          <button type="button" onClick={onClearBackend} title="清除后端结果并恢复演示动画"
+          <button type="button" onClick={onClearBackend} title="清除当前选中的后端结果"
             style={{ marginLeft: 8, fontSize: 9, color: 'var(--text-muted)', background: 'transparent', border: '1px solid rgba(255,59,59,0.25)', borderRadius: 8, padding: '2px 8px', cursor: 'pointer' }}>
             清除结果
           </button>
@@ -1056,7 +1478,16 @@ function WorkbenchPanel({ state, scenario, onScenarioChange, onToggleRunning, on
         <button onClick={() => setShowHistory(v => !v)} style={{ marginLeft: 'auto', fontSize: 9, color: showHistory ? '#00ffc8' : 'var(--text-muted)', background: 'transparent', border: `1px solid ${showHistory ? 'rgba(0,255,200,0.4)' : 'rgba(0,195,255,0.2)'}`, borderRadius: 10, padding: '2px 8px', cursor: 'pointer' }}>
           历史 {missionHistory.length > 0 ? `(${missionHistory.length})` : ''}
         </button>
-        <span style={{ fontSize: 10, color: state.running ? '#39ff6a' : '#ff9500', marginLeft: 8 }}>{state.running ? '演进中' : '已暂停'}</span>
+        <button
+          type="button"
+          onClick={() => {
+            onRefreshOverview?.();
+            onRefreshHistory?.();
+          }}
+          style={{ marginLeft: 8, fontSize: 9, color: '#7ab8d8', background: 'transparent', border: '1px solid rgba(0,195,255,0.2)', borderRadius: 10, padding: '2px 8px', cursor: 'pointer' }}
+        >
+          刷新
+        </button>
       </div>
 
       {showHistory ? (
@@ -1064,7 +1495,11 @@ function WorkbenchPanel({ state, scenario, onScenarioChange, onToggleRunning, on
           {missionHistory.length === 0 ? (
             <div style={{ padding: '20px 0', textAlign: 'center', fontSize: 11, color: 'var(--text-muted)' }}>暂无历史任务，请先调用后端运行</div>
           ) : missionHistory.map((m, i) => (
-            <div key={m.mission_id} style={{ padding: '7px 10px', marginBottom: 6, background: i === 0 ? 'rgba(0,255,200,0.06)' : 'rgba(0,195,255,0.04)', border: `1px solid ${i === 0 ? 'rgba(0,255,200,0.25)' : 'rgba(0,195,255,0.12)'}`, borderRadius: 6 }}>
+            <button
+              type="button"
+              key={m.mission_id}
+              onClick={() => onLoadMission?.(m.mission_id)}
+              style={{ width: '100%', textAlign: 'left', padding: '7px 10px', marginBottom: 6, background: workflow.mission_id === m.mission_id ? 'rgba(0,255,200,0.08)' : i === 0 ? 'rgba(0,255,200,0.04)' : 'rgba(0,195,255,0.04)', border: `1px solid ${workflow.mission_id === m.mission_id ? 'rgba(0,255,200,0.35)' : i === 0 ? 'rgba(0,255,200,0.18)' : 'rgba(0,195,255,0.12)'}`, borderRadius: 6, cursor: 'pointer' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 3 }}>
                 <span style={{ fontSize: 9, color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>{m.mission_id?.slice(0, 18)}</span>
                 <span style={{ marginLeft: 'auto', fontSize: 10, color: Number(m.consensus_score) > 85 ? '#39ff6a' : '#ff9500', fontWeight: 700 }}>{Number(m.consensus_score || 0).toFixed(1)}</span>
@@ -1073,18 +1508,16 @@ function WorkbenchPanel({ state, scenario, onScenarioChange, onToggleRunning, on
               <div style={{ display: 'flex', gap: 8, marginTop: 3 }}>
                 <span style={{ fontSize: 9, color: 'var(--text-muted)' }}>{m.dataset}</span>
                 <span style={{ fontSize: 9, color: 'var(--text-muted)' }}>风险 {m.risk_count || 0}</span>
+                <span style={{ fontSize: 9, color: 'var(--text-muted)' }}>提速 {Number(m.speed_gain_pct || 0).toFixed(1)}%</span>
                 <span style={{ fontSize: 9, color: 'var(--text-muted)' }}>{m.created_at?.slice(0, 16)?.replace('T', ' ')}</span>
               </div>
-            </div>
+            </button>
           ))}
         </div>
       ) : (
         <>
           <div style={{ padding: '8px 10px', borderBottom: '1px solid var(--border-subtle)' }}>
             <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 6, flexWrap: 'wrap' }}>
-              <button onClick={onToggleRunning} style={{ padding: '5px 10px', borderRadius: 5, border: `1px solid ${state.running ? 'rgba(255,149,0,0.45)' : 'rgba(57,255,106,0.45)'}`, background: state.running ? 'rgba(255,149,0,0.12)' : 'rgba(57,255,106,0.12)', color: state.running ? '#ff9500' : '#39ff6a', cursor: 'pointer', fontSize: 10, fontWeight: 600 }}>
-                {state.running ? '暂停' : '恢复'}
-              </button>
               <button onClick={onRunBackend} disabled={backend.loading} style={{ padding: '5px 10px', borderRadius: 5, border: '1px solid rgba(0,195,255,0.55)', background: backend.loading ? 'rgba(0,195,255,0.08)' : 'rgba(0,195,255,0.16)', color: backend.loading ? 'var(--text-muted)' : '#00c3ff', cursor: backend.loading ? 'not-allowed' : 'pointer', fontSize: 10, fontWeight: 600 }}>
                 {backend.loading && !backend.streaming ? '执行中...' : '后端协同'}
               </button>
@@ -1092,20 +1525,13 @@ function WorkbenchPanel({ state, scenario, onScenarioChange, onToggleRunning, on
                 style={{ padding: '5px 10px', borderRadius: 5, border: '1px solid rgba(0,255,200,0.5)', background: backend.streaming ? 'rgba(0,255,200,0.18)' : backend.loading ? 'rgba(0,255,200,0.06)' : 'rgba(0,255,200,0.12)', color: backend.streaming ? '#00ffc8' : backend.loading ? 'var(--text-muted)' : '#00ffc8', cursor: backend.loading ? 'not-allowed' : 'pointer', fontSize: 10, fontWeight: 600 }}>
                 {backend.streaming ? '⚡ 流式中...' : '⚡ 流式运行'}
               </button>
-              <div style={{ marginLeft: 'auto', display: 'flex', gap: 4 }}>
-                {SPEED_OPTIONS.map(sp => (
-                  <button key={sp.id} onClick={() => onTickChange(sp.tickMs)} style={{ padding: '3px 6px', borderRadius: 10, border: state.tickMs === sp.tickMs ? '1px solid rgba(0,255,200,0.65)' : '1px solid rgba(0,195,255,0.2)', background: state.tickMs === sp.tickMs ? 'rgba(0,255,200,0.16)' : 'rgba(0,195,255,0.06)', color: state.tickMs === sp.tickMs ? '#00ffc8' : 'var(--text-secondary)', fontSize: 9, cursor: 'pointer' }}>
-                    {sp.label}
-                  </button>
-                ))}
-              </div>
             </div>
             {/* SSE streaming node progress */}
             {backend.streaming && (backend.streamNodes || []).length > 0 && (
               <div style={{ padding: '4px 0', display: 'flex', flexWrap: 'wrap', gap: 4 }}>
                 {(backend.streamNodes || []).map(n => (
                   <span key={n.node} style={{ fontSize: 9, color: n.color, background: `${n.color}15`, border: `1px solid ${n.color}40`, borderRadius: 10, padding: '1px 7px' }}>
-                    ✓ {n.label} {(n.durationMs / 1000).toFixed(2)}s
+                    ✓ {n.label} {formatDurationMs(n.durationMs)}
                   </span>
                 ))}
               </div>
@@ -1118,12 +1544,29 @@ function WorkbenchPanel({ state, scenario, onScenarioChange, onToggleRunning, on
                 </button>
               ))}
             </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4, marginTop: 6 }}>
+              <div style={{ padding: '6px 8px', borderRadius: 6, background: 'rgba(0,195,255,0.05)', border: '1px solid rgba(0,195,255,0.12)' }}>
+                <div style={{ fontSize: 9, color: 'var(--text-muted)' }}>历史任务</div>
+                <div style={{ fontSize: 12, color: '#00c3ff', fontWeight: 700 }}>{overview.total_missions ?? missionHistory.length}</div>
+              </div>
+              <div style={{ padding: '6px 8px', borderRadius: 6, background: 'rgba(0,255,200,0.05)', border: '1px solid rgba(0,255,200,0.12)' }}>
+                <div style={{ fontSize: 9, color: 'var(--text-muted)' }}>平均共识</div>
+                <div style={{ fontSize: 12, color: '#00ffc8', fontWeight: 700 }}>{overview.avg_consensus_score != null ? Number(overview.avg_consensus_score).toFixed(1) : '—'}</div>
+              </div>
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+              {capabilities.map(item => (
+                <span key={item.id} style={{ fontSize: 9, padding: '3px 7px', borderRadius: 10, border: `1px solid ${item.available ? 'rgba(0,255,200,0.22)' : 'rgba(255,149,0,0.22)'}`, background: item.available ? 'rgba(0,255,200,0.06)' : 'rgba(255,149,0,0.06)', color: item.available ? '#00ffc8' : '#ff9500' }}>
+                  {item.label}
+                </span>
+              ))}
+            </div>
           </div>
           <div style={{ flex: 1, minHeight: 0, overflow: 'auto', padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 8 }}>
             {backend.error && <div style={{ border: '1px solid rgba(255,59,59,0.45)', background: 'rgba(255,59,59,0.10)', borderRadius: 6, padding: '8px 10px', color: '#ff6b6b', fontSize: 11, lineHeight: 1.5 }}>{backend.error}</div>}
             {!backend.result && !backend.loading && !backend.error && (
               <div style={{ border: '1px dashed rgba(0,195,255,0.35)', background: 'rgba(0,195,255,0.04)', borderRadius: 6, padding: '10px 11px', color: 'var(--text-secondary)', fontSize: 11, lineHeight: 1.6 }}>
-                点击"后端协同"（POST /agents/run）或"⚡ 流式运行"（POST /agents/run/stream SSE），触发 Planner-Executor-Critic 工作流并返回真实结果。
+                点击“后端协同”或“⚡ 流式运行”，调用真实工作流。当前页面只保留运行、历史回看、HITL、对话和知识检索，不再展示纯演示控制项。
               </div>
             )}
             {backend.result && (
@@ -1136,6 +1579,11 @@ function WorkbenchPanel({ state, scenario, onScenarioChange, onToggleRunning, on
                   <div style={{ fontSize: 11, color: 'var(--text-primary)', lineHeight: 1.55, maxHeight: 220, overflow: 'auto' }}>
                     {summary ? <MarkdownContent>{summary}</MarkdownContent> : '后端执行完成。'}
                   </div>
+                </div>
+                <div style={{ border: '1px solid rgba(0,195,255,0.12)', background: 'rgba(0,195,255,0.04)', borderRadius: 6, padding: '8px 10px', fontSize: 10, color: 'var(--text-secondary)', lineHeight: 1.65 }}>
+                  <div style={{ color: '#00c3ff', fontWeight: 700, marginBottom: 4 }}>当前任务概览</div>
+                  <div>共识评分 {Number(state.consensusScore || 0).toFixed(1)} / 风险 {state.hitl.allRisks?.length || 0} / 更新时间 {backend.updatedAt?.slice(11, 19) || '—'}</div>
+                  <div style={{ marginTop: 4 }}>命中接口：`POST /agents/run`、`POST /agents/run/stream`、`GET /agents/missions`、`GET /agents/missions/{'{id}'}`、`POST /agents/hitl/{'{id}'}/apply`</div>
                 </div>
                 <div style={{ border: '1px solid var(--border-subtle)', borderRadius: 6, overflow: 'hidden' }}>
                   <div style={{ padding: '6px 8px', fontSize: 10, color: '#00c3ff', borderBottom: '1px solid var(--border-subtle)' }}>动作清单 (共 {workflowActions.length})</div>
@@ -1166,14 +1614,17 @@ function TracePanel({ trace, stages, agents, events, onSelectNode }) {
   if (!entries.length) return <div style={{ padding: 20, color: 'var(--text-muted)', fontSize: 12 }}>暂无执行轨迹数据</div>;
 
   const minTs = Math.min(...entries.map(e => e.startMs));
-  const maxTs = Math.max(...entries.map(e => e.startMs + e.durationMs)) + 500;
-  const totalDur = maxTs - minTs;
+  const maxTs = Math.max(...entries.map(e => e.startMs + e.durationMs));
+  const totalDur = Math.max(maxTs - minTs, 0.001);
 
   const selected = selectedNodeId ? entries.find(e => e.node === selectedNodeId) : null;
   const selectedStageAgent = selectedNodeId ? agents.find(a => selectedNodeId.includes(a.id)) : null;
 
   function pct(ms) { return ((ms - minTs) / totalDur * 100).toFixed(2); }
-  function durPct(d) { return (d / totalDur * 100).toFixed(2); }
+  function durPct(d) {
+    if (d <= 0) return '0.40';
+    return Math.max((d / totalDur) * 100, 0.8).toFixed(2);
+  }
 
   const STATUS_COLOR = { completed: '#39ff6a', running: '#ff9500', pending: '#4a7a99', error: '#ff3b3b' };
 
@@ -1191,7 +1642,7 @@ function TracePanel({ trace, stages, agents, events, onSelectNode }) {
             <div style={{ display: 'flex', marginLeft: 108, marginBottom: 6, position: 'relative', height: 20 }}>
               {[0, 0.25, 0.5, 0.75, 1].map(t => (
                 <div key={t} style={{ position: 'absolute', left: `${t * 100}%`, fontSize: 9, color: 'var(--text-muted)', transform: 'translateX(-50%)' }}>
-                  {((totalDur * t) / 1000).toFixed(1)}s
+                  {formatDurationMs(totalDur * t)}
                 </div>
               ))}
               <div style={{ position: 'absolute', inset: '10px 0 0 0', height: 1, background: 'rgba(0,195,255,0.1)' }} />
@@ -1205,7 +1656,7 @@ function TracePanel({ trace, stages, agents, events, onSelectNode }) {
                   <div style={{ width: 100, fontSize: 10, color: isSelected ? entry.color : 'var(--text-secondary)', fontWeight: isSelected ? 700 : 400, flexShrink: 0, paddingRight: 8, textAlign: 'right', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{entry.label}</div>
                   <div style={{ flex: 1, height: 22, position: 'relative', background: 'rgba(0,195,255,0.04)', borderRadius: 4, border: '1px solid rgba(0,195,255,0.08)' }}>
                     <div style={{ position: 'absolute', left: `${pct(entry.startMs)}%`, width: `${durPct(entry.durationMs)}%`, top: 2, bottom: 2, background: `${entry.color}${entry.status === 'running' ? 'cc' : '66'}`, borderRadius: 3, border: `1px solid ${entry.color}88`, boxShadow: entry.status === 'running' ? `0 0 8px ${entry.color}66` : 'none', transition: 'width 0.5s ease', display: 'flex', alignItems: 'center', justifyContent: 'flex-end', paddingRight: 4 }}>
-                      {entry.durationMs > totalDur * 0.08 && <span style={{ fontSize: 9, color: '#fff', fontFamily: 'var(--font-mono)' }}>{(entry.durationMs / 1000).toFixed(2)}s</span>}
+                      {entry.durationMs > totalDur * 0.08 && <span style={{ fontSize: 9, color: '#fff', fontFamily: 'var(--font-mono)' }}>{formatDurationMs(entry.durationMs)}</span>}
                     </div>
                     {entry.status === 'running' && (
                       <div style={{ position: 'absolute', left: `${pct(entry.startMs + entry.durationMs)}%`, top: 0, bottom: 0, width: 2, background: entry.color, borderRadius: 1, animation: 'breathe 0.8s ease-in-out infinite' }} />
@@ -1489,7 +1940,7 @@ function HITLPanel({ hitl, backendResult, onDecide, onApply, applyLoading }) {
 // ============================================================
 // CHAT PANEL (TAB 3)
 // ============================================================
-function ChatPanel({ chatState, scenario, consensusScore, dispatch }) {
+function ChatPanel({ chatState, scenario, consensusScore, backendResult, dispatch }) {
   const [input, setInput] = useState('');
   const messagesEndRef = useRef(null);
   const abortRef = useRef(null);
@@ -1507,7 +1958,19 @@ function ChatPanel({ chatState, scenario, consensusScore, dispatch }) {
     dispatch({ type: 'CHAT_START_ASSISTANT' });
 
     const history = chatState.messages.slice(-8).map(m => ({ role: m.role, content: m.content }));
-    const contextInfo = `当前场景: ${scenario.title}，共识评分: ${consensusScore.toFixed(1)}，数据集: ${scenario.dataset}。`;
+    const workflow = backendResult?.workflow_state || {};
+    const riskText = Array.isArray(workflow.risk_register) && workflow.risk_register.length
+      ? workflow.risk_register.slice(0, 3).map(r => `[${r.level}] ${r.item}`).join('；')
+      : '无';
+    const summaryText = workflow.executive_summary || backendResult?.llm_enhanced_report || '暂无后端执行摘要';
+    const contextInfo = [
+      `当前场景: ${scenario.title}`,
+      `共识评分: ${consensusScore.toFixed(1)}`,
+      `数据集: ${scenario.dataset}`,
+      `任务ID: ${workflow.mission_id || '未运行'}`,
+      `执行摘要: ${summaryText}`,
+      `风险摘要: ${riskText}`,
+    ].join('；');
 
     try {
       abortRef.current = new AbortController();
@@ -1766,40 +2229,43 @@ function InnerTabNav({ activeTab, onTabChange, hitlPendingCount, wsConnected }) 
 // ============================================================
 // MISSION KPI BAR
 // ============================================================
-function MissionBar({ state, scenario }) {
+function MissionBar({ state, scenario, overview }) {
   const ws = state.ws;
-  const demo = state.coordinationDemo;
+  const summary = overview?.summary || {};
+  const currentMissionId = state.backend.result?.workflow_state?.mission_id;
   return (
     <div className="panel" style={{ flexShrink: 0, padding: '0 12px' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, minHeight: 42 }}>
-        {/* Title */}
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <div style={{ fontSize: 13, fontWeight: 700, color: '#00c3ff', letterSpacing: '0.05em' }}>
-              多智能体协同控制中心
+              Agent 指挥台
             </div>
-            <span style={{ fontSize: 9, padding: '2px 7px', borderRadius: 10, fontWeight: 600, border: `1px solid ${demo ? 'rgba(255,149,0,0.45)' : 'rgba(0,255,200,0.45)'}`, background: demo ? 'rgba(255,149,0,0.12)' : 'rgba(0,255,200,0.1)', color: demo ? '#ff9500' : '#00ffc8' }}>
-              {demo ? '演示动画' : '真实编排'}
+            <span style={{ fontSize: 9, padding: '2px 7px', borderRadius: 10, fontWeight: 600, border: '1px solid rgba(0,255,200,0.45)', background: 'rgba(0,255,200,0.1)', color: '#00ffc8' }}>
+              真实接口页
             </span>
+            {currentMissionId && (
+              <span style={{ fontSize: 9, padding: '2px 7px', borderRadius: 10, fontWeight: 600, border: '1px solid rgba(0,195,255,0.3)', background: 'rgba(0,195,255,0.08)', color: '#7ab8d8', fontFamily: 'var(--font-mono)' }}>
+                {currentMissionId.slice(0, 14)}
+              </span>
+            )}
           </div>
           <div style={{ fontSize: 9, color: 'var(--text-muted)', letterSpacing: '0.1em' }}>
-            PLANNER · EXECUTOR · CRITIC · HITL · RAG
+            RUN · STREAM · HISTORY · HITL · CHAT · RAG
           </div>
         </div>
 
         <div style={{ width: 1, height: 32, background: 'var(--border-subtle)' }} />
 
-        {/* Scenario pill */}
         <div style={{ background: 'rgba(0,195,255,0.08)', border: '1px solid rgba(0,195,255,0.2)', borderRadius: 5, padding: '4px 10px' }}>
           <div style={{ fontSize: 9, color: 'var(--text-muted)' }}>当前场景</div>
           <div style={{ fontSize: 11, color: '#00c3ff', fontWeight: 600, maxWidth: 140, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{scenario.title}</div>
         </div>
 
-        {/* KPI pills */}
         {[
-          { label: '共识评分', value: `${state.consensusScore.toFixed(1)}%`, color: state.consensusScore > 85 ? '#39ff6a' : state.consensusScore > 70 ? '#ff9500' : '#ff3b3b' },
-          { label: '轮次', value: state.cycle, color: '#7ab8d8' },
-          { label: '协同速度', value: `${(1000/state.tickMs).toFixed(1)} step/s`, color: '#00c3ff' },
+          { label: '历史任务', value: summary.total_missions ?? state.missionHistory.length, color: '#7ab8d8' },
+          { label: '平均共识', value: summary.avg_consensus_score != null ? `${Number(summary.avg_consensus_score).toFixed(1)}%` : '—', color: '#39ff6a' },
+          { label: '风险任务', value: summary.missions_with_risk ?? '—', color: '#ff9500' },
         ].map(item => (
           <div key={item.label} style={{ background: `${item.color}12`, border: `1px solid ${item.color}30`, borderRadius: 5, padding: '4px 10px', flexShrink: 0 }}>
             <div style={{ fontSize: 9, color: 'var(--text-muted)' }}>{item.label}</div>
@@ -1809,22 +2275,22 @@ function MissionBar({ state, scenario }) {
 
         <div style={{ flex: 1 }} />
 
-        {/* KPI compact */}
         {[
           { label: '均速', value: `${state.kpi.speed.toFixed(1)}`, unit: 'mph', color: '#00c3ff' },
           { label: '拥堵', value: `${state.kpi.congestion.toFixed(1)}`, unit: '%', color: state.kpi.congestion > 40 ? '#ff3b3b' : '#ff9500' },
+          { label: 'LLM', value: summary.llm_ready ? 'READY' : 'OFF', unit: '', color: summary.llm_ready ? '#00ffc8' : '#7ab8d8' },
+          { label: 'RAG', value: summary.rag_db_ready ? 'READY' : 'WAIT', unit: '', color: summary.rag_db_ready ? '#39ff6a' : '#ff9500' },
           { label: '延误', value: `${state.kpi.delay.toFixed(1)}`, unit: 'min', color: '#7ab8d8' },
         ].map(item => (
           <div key={item.label} style={{ display: 'flex', alignItems: 'baseline', gap: 3 }}>
             <span style={{ fontSize: 9, color: 'var(--text-muted)' }}>{item.label}</span>
             <span style={{ fontSize: 14, color: item.color, fontFamily: 'var(--font-num)', fontWeight: 700 }}>{item.value}</span>
-            <span style={{ fontSize: 9, color: 'var(--text-muted)' }}>{item.unit}</span>
+            {item.unit && <span style={{ fontSize: 9, color: 'var(--text-muted)' }}>{item.unit}</span>}
           </div>
         ))}
 
         <div style={{ width: 1, height: 32, background: 'var(--border-subtle)' }} />
 
-        {/* WS Status */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 5, padding: '4px 10px', background: ws.connected ? 'rgba(57,255,106,0.06)' : 'rgba(255,149,0,0.06)', border: `1px solid ${ws.connected ? 'rgba(57,255,106,0.25)' : 'rgba(255,149,0,0.25)'}`, borderRadius: 5 }}>
           <span style={{ width: 6, height: 6, borderRadius: '50%', background: ws.connected ? '#39ff6a' : '#ff9500', boxShadow: `0 0 6px ${ws.connected ? '#39ff6a' : '#ff9500'}`, animation: 'breathe 2s ease-in-out infinite' }} />
           <span style={{ fontSize: 10, color: ws.connected ? '#39ff6a' : '#ff9500' }}>
@@ -1850,6 +2316,7 @@ function CoordinationOutputPanel({
   onGoTrace,
 }) {
   const [reportOpen, setReportOpen] = useState(false);
+  const [detailOpen, setDetailOpen] = useState(false);
   const contract = workflow?.coordination_contract || {};
   const objectives = workflow?.coordination_objectives || [];
   const actions = Array.isArray(workflow?.agent_actions) ? workflow.agent_actions : [];
@@ -1861,6 +2328,30 @@ function CoordinationOutputPanel({
   const kpi = workflow?.kpi_projection || {};
   const before = kpi.before || {};
   const after = kpi.after || {};
+  const exportMarkdown = buildCoordinationMarkdown(workflow);
+  const exportTitle = `协同产出报告-${workflow?.mission_id || 'mission'}`;
+
+  const handleExportMarkdown = useCallback(() => {
+    downloadBlob(`${exportTitle}.md`, exportMarkdown, 'text/markdown;charset=utf-8');
+  }, [exportMarkdown, exportTitle]);
+
+  const handleExportWord = useCallback(() => {
+    const html = buildExportHtml(exportTitle, exportMarkdown, workflow?.mission_id);
+    downloadBlob(`${exportTitle}.doc`, html, 'application/msword;charset=utf-8');
+  }, [exportMarkdown, exportTitle, workflow?.mission_id]);
+
+  const handleExportPdf = useCallback(() => {
+    const html = buildExportHtml(exportTitle, exportMarkdown, workflow?.mission_id);
+    const win = window.open('', '_blank', 'noopener,noreferrer,width=960,height=720');
+    if (!win) return;
+    win.document.open();
+    win.document.write(html);
+    win.document.close();
+    win.focus();
+    setTimeout(() => {
+      win.print();
+    }, 250);
+  }, [exportMarkdown, exportTitle, workflow?.mission_id]);
 
   if (backendLoading) {
     return (
@@ -1876,7 +2367,7 @@ function CoordinationOutputPanel({
       <div className="panel" style={{ flex: '0 0 auto', padding: '12px 14px', border: '1px dashed rgba(0,195,255,0.35)', background: 'rgba(0,195,255,0.04)' }}>
         <div style={{ fontSize: 12, color: '#00c3ff', fontWeight: 700, marginBottom: 6 }}>协同编排产出</div>
         <div style={{ fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.65, marginBottom: 10 }}>
-          左侧 DAG 与中间拓扑在<strong style={{ color: '#ff9500' }}>未调用后端</strong>时仅为<strong>演示动画</strong>（与真实 LangGraph 无关）。请点击下方按钮运行一次工作流，此处将展示<strong>协同目标、契约参数、各专业动作、KPI 投影、Critic 意见与完整 Markdown 报告</strong>。
+          当前结果区只展示真实后端返回的 `workflow_state`。请点击下方按钮运行一次工作流，此处将展示<strong>协同目标、契约参数、各专业动作、KPI 投影、Critic 意见与完整 Markdown 报告</strong>。
         </div>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
           <button type="button" onClick={onRunBackend} style={{ padding: '8px 14px', borderRadius: 6, border: '1px solid rgba(0,195,255,0.55)', background: 'rgba(0,195,255,0.18)', color: '#00c3ff', cursor: 'pointer', fontSize: 11, fontWeight: 700 }}>运行后端协同</button>
@@ -1893,11 +2384,36 @@ function CoordinationOutputPanel({
     </span>
   );
 
+  const actionCard = (action, idx) => (
+    <div key={`${action.agent || 'agent'}-${idx}`} style={{ fontSize: 10.5, padding: '6px 8px', borderRadius: 6, background: 'rgba(0,195,255,0.06)', borderLeft: `3px solid ${action.priority === 'critical' ? '#ff3b3b' : action.priority === 'high' ? '#ff9500' : '#00c3ff'}` }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+        <span style={{ color: '#7ab8d8', fontWeight: 700 }}>{action.agent || 'agent'}</span>
+        <span style={{ color: 'var(--text-primary)' }}>{action.title || '动作'}</span>
+      </div>
+      {action.detail && <div style={{ marginTop: 4, color: 'var(--text-secondary)', lineHeight: 1.55 }}>{action.detail}</div>}
+    </div>
+  );
+
+  const exportButtonStyle = {
+    fontSize: 10,
+    fontWeight: 600,
+    borderRadius: 5,
+    padding: '5px 10px',
+    cursor: 'pointer',
+  };
+
   return (
+    <>
     <div className="panel panel-glow-green" style={{ flex: '0 0 auto', maxHeight: '42%', minHeight: 120, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
       <div className="panel-header">
         <span className="panel-title">协同产出</span>
         <span style={{ marginLeft: 'auto', fontSize: 9, color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>{workflow.mission_id || '—'}</span>
+        <button type="button" onClick={() => setDetailOpen(true)} style={{ marginLeft: 8, fontSize: 10, fontWeight: 600, color: '#00c3ff', background: 'rgba(0,195,255,0.12)', border: '1px solid rgba(0,195,255,0.28)', borderRadius: 5, padding: '4px 10px', cursor: 'pointer' }}>
+          详情查看
+        </button>
+        <button type="button" onClick={handleExportMarkdown} style={{ marginLeft: 6, fontSize: 10, fontWeight: 600, color: '#00ffc8', background: 'rgba(0,255,200,0.1)', border: '1px solid rgba(0,255,200,0.28)', borderRadius: 5, padding: '4px 10px', cursor: 'pointer' }}>
+          导出 .md
+        </button>
       </div>
       <div style={{ flex: 1, overflow: 'auto', padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 8 }}>
         {objectives.length > 0 && (
@@ -1975,87 +2491,179 @@ function CoordinationOutputPanel({
           </div>
         )}
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 4 }}>
+          <button type="button" onClick={() => setDetailOpen(true)} style={{ ...exportButtonStyle, color: '#00c3ff', background: 'rgba(0,195,255,0.12)', border: '1px solid rgba(0,195,255,0.28)' }}>弹窗查看详情</button>
+          <button type="button" onClick={handleExportWord} style={{ ...exportButtonStyle, color: '#7ab8d8', background: 'transparent', border: '1px solid rgba(122,184,216,0.35)' }}>导出 Word(.doc)</button>
+          <button type="button" onClick={handleExportPdf} style={{ ...exportButtonStyle, color: '#ffd700', background: 'rgba(255,213,0,0.08)', border: '1px solid rgba(255,213,0,0.28)' }}>导出 PDF</button>
           <button type="button" onClick={onGoTrace} style={{ fontSize: 10, color: '#7ab8d8', background: 'transparent', border: '1px solid rgba(122,184,216,0.35)', borderRadius: 5, padding: '4px 10px', cursor: 'pointer' }}>查看执行轨迹 →</button>
         </div>
       </div>
     </div>
+    {detailOpen && (
+      <div style={{ position: 'fixed', inset: 0, zIndex: 1200, background: 'rgba(0, 8, 20, 0.78)', backdropFilter: 'blur(4px)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 }}>
+        <div className="panel panel-glow-green" style={{ width: 'min(1380px, calc(100vw - 48px))', maxHeight: 'calc(100vh - 48px)', display: 'flex', flexDirection: 'column', overflow: 'hidden', boxShadow: '0 24px 80px rgba(0,0,0,0.55)' }}>
+          <div className="panel-header" style={{ padding: '12px 14px' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+              <span className="panel-title">协同产出详情</span>
+              <span style={{ fontSize: 10, color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>{workflow?.mission_id || '—'}</span>
+            </div>
+            <div style={{ marginLeft: 'auto', display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button type="button" onClick={handleExportMarkdown} style={{ ...exportButtonStyle, color: '#00ffc8', background: 'rgba(0,255,200,0.1)', border: '1px solid rgba(0,255,200,0.28)' }}>导出 .md</button>
+              <button type="button" onClick={handleExportWord} style={{ ...exportButtonStyle, color: '#7ab8d8', background: 'transparent', border: '1px solid rgba(122,184,216,0.35)' }}>导出 Word(.doc)</button>
+              <button type="button" onClick={handleExportPdf} style={{ ...exportButtonStyle, color: '#ffd700', background: 'rgba(255,213,0,0.08)', border: '1px solid rgba(255,213,0,0.28)' }}>导出 PDF</button>
+              <button type="button" onClick={() => setDetailOpen(false)} style={{ ...exportButtonStyle, color: '#ff8c8c', background: 'rgba(255,59,59,0.08)', border: '1px solid rgba(255,59,59,0.28)' }}>关闭</button>
+            </div>
+          </div>
+          <div style={{ flex: 1, minHeight: 0, overflow: 'auto', padding: '12px 14px', display: 'grid', gridTemplateColumns: 'minmax(0,1.2fr) minmax(320px,0.8fr)', gap: 12 }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minHeight: 0 }}>
+              <div style={{ padding: '10px 12px', borderRadius: 8, border: '1px solid rgba(0,195,255,0.14)', background: 'rgba(0,195,255,0.04)' }}>
+                <div style={{ fontSize: 11, color: '#00c3ff', fontWeight: 700, marginBottom: 8 }}>协同目标</div>
+                {objectives.length > 0 ? (
+                  <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12, color: 'var(--text-primary)', lineHeight: 1.7 }}>
+                    {objectives.map((o, i) => <li key={i}>{o}</li>)}
+                  </ul>
+                ) : (
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>当前任务未返回协同目标。</div>
+                )}
+              </div>
+              <div style={{ flex: 1, minHeight: 320, padding: '10px 12px', borderRadius: 8, border: '1px solid rgba(0,255,200,0.14)', background: 'rgba(0,10,24,0.58)', overflow: 'auto' }}>
+                <div style={{ fontSize: 11, color: '#00ffc8', fontWeight: 700, marginBottom: 8 }}>Markdown 报告</div>
+                {finalReport ? <MarkdownContent>{finalReport}</MarkdownContent> : <pre style={{ margin: 0, whiteSpace: 'pre-wrap', color: 'var(--text-secondary)' }}>{exportMarkdown}</pre>}
+              </div>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minHeight: 0 }}>
+              <div style={{ padding: '10px 12px', borderRadius: 8, border: '1px solid rgba(0,195,255,0.14)', background: 'rgba(0,195,255,0.04)' }}>
+                <div style={{ fontSize: 11, color: '#00c3ff', fontWeight: 700, marginBottom: 8 }}>协同契约</div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  {chip('提速目标', contract.target_speed_gain_pct, '%')}
+                  {chip('拥堵下降', contract.target_congestion_drop_pct, '%')}
+                  {chip('延误下降', contract.target_delay_drop_pct, '%')}
+                  {chip('匝道上限', contract.max_ramp_drop_pct, '%')}
+                  {chip('绿信比下限', contract.min_signal_green_ext_pct, '%')}
+                  {chip('公交运力下限', contract.min_transit_boost_pct, '%')}
+                </div>
+                {Array.isArray(contract.hard_constraints) && contract.hard_constraints.length > 0 && (
+                  <div style={{ marginTop: 8, fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.65 }}>硬约束：{contract.hard_constraints.join('；')}</div>
+                )}
+              </div>
+              <div style={{ padding: '10px 12px', borderRadius: 8, border: '1px solid rgba(0,195,255,0.14)', background: 'rgba(0,195,255,0.04)' }}>
+                <div style={{ fontSize: 11, color: '#00c3ff', fontWeight: 700, marginBottom: 8 }}>动作清单</div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 260, overflow: 'auto' }}>
+                  {actions.length > 0 ? actions.map(actionCard) : <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>当前任务未返回专业动作。</div>}
+                </div>
+              </div>
+              <div style={{ padding: '10px 12px', borderRadius: 8, border: '1px solid rgba(0,195,255,0.14)', background: 'rgba(0,195,255,0.04)' }}>
+                <div style={{ fontSize: 11, color: '#00c3ff', fontWeight: 700, marginBottom: 8 }}>结果摘要</div>
+                <div style={{ display: 'grid', gap: 8 }}>
+                  <div style={{ fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.65 }}>
+                    <strong style={{ color: '#7ab8d8' }}>执行摘要：</strong>{execSummary || brief || '—'}
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2,minmax(0,1fr))', gap: 8 }}>
+                    <div style={{ padding: '8px 9px', borderRadius: 6, background: 'rgba(0,10,24,0.42)', fontSize: 10.5, color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)' }}>
+                      均速 {before.avg_speed_mph ?? '—'} {'->'} {after.avg_speed_mph ?? '—'} mph
+                    </div>
+                    <div style={{ padding: '8px 9px', borderRadius: 6, background: 'rgba(0,10,24,0.42)', fontSize: 10.5, color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)' }}>
+                      拥堵 {before.congestion_pct ?? '—'} {'->'} {after.congestion_pct ?? '—'} %
+                    </div>
+                  </div>
+                  <div style={{ padding: '8px 9px', borderRadius: 6, background: 'rgba(255,213,0,0.05)', border: '1px solid rgba(255,213,0,0.18)' }}>
+                    <div style={{ fontSize: 10.5, color: '#ffd700', fontWeight: 700, marginBottom: 6 }}>Critic / 风险</div>
+                    {critique && <div style={{ fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.65 }}>{critique}</div>}
+                    {risks.length > 0 && (
+                      <ul style={{ margin: '8px 0 0', paddingLeft: 18, fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.6 }}>
+                        {risks.map((risk, idx) => <li key={`${risk.id || idx}-${idx}`}>{formatRiskItem(risk)}</li>)}
+                      </ul>
+                    )}
+                    {!critique && risks.length === 0 && <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>当前任务未返回风险项。</div>}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    )}
+    </>
   );
 }
 
 // ============================================================
 // COORDINATION TAB (TAB 0)
 // ============================================================
-function CoordinationTab({ state, dispatch, scenario, selectedAgent, runBackendMission, runBackendMissionStream, missionHistory }) {
+function CoordinationTab({
+  state,
+  dispatch,
+  scenario,
+  runBackendMission,
+  runBackendMissionStream,
+  missionHistory,
+  loadMissionDetail,
+  refreshOverview,
+  refreshHistory,
+}) {
   const wf = state.backend.result?.workflow_state;
-  const traceList = traceDagCompletedList(wf || {});
-  const workflowAllDone = Boolean(traceList?.includes('report_agent'));
+  const hasBackendResult = Boolean(state.backend.result);
+  const hasTrace = state.trace.entries.length > 0;
+  const hasEvents = state.events.length > 0;
 
   return (
-    <div style={{ flex: 1, minHeight: 0, display: 'grid', gridTemplateColumns: '200px 1fr 320px', gap: 8, overflow: 'hidden' }}>
-      {/* LEFT: DAG + compact agents */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minHeight: 0, overflow: 'hidden' }}>
-        <div className="panel" style={{ flex: '0 0 auto' }}>
-          <div className="panel-header">
-            <span className="panel-title">工作流 DAG</span>
-            <span style={{ marginLeft: 'auto', fontSize: 9, color: 'var(--text-muted)' }}>LangGraph</span>
-          </div>
-          <div style={{ padding: '8px 6px', display: 'flex', justifyContent: 'center' }}>
-            <LangGraphDAG
-              stageIndex={state.stageIndex}
-              stages={state.stages}
-              backendResult={state.backend.result}
-              cycle={state.cycle}
-              traceCompletedIds={traceList?.length ? traceList : null}
-              workflowAllDone={workflowAllDone}
-            />
-          </div>
-        </div>
-      </div>
-
-      {/* CENTER: 产出 + topology + events */}
+    <div style={{ flex: 1, minHeight: 0, display: 'grid', gridTemplateColumns: 'minmax(0,1fr) 360px', gap: 8, overflow: 'hidden' }}>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minHeight: 0, overflow: 'hidden' }}>
         <CoordinationOutputPanel
           workflow={wf}
           backendLoading={state.backend.loading}
           backendStreaming={state.backend.streaming}
-          hasBackendResult={Boolean(state.backend.result)}
+          hasBackendResult={hasBackendResult}
           onRunBackend={runBackendMission}
           onRunStream={runBackendMissionStream}
           onGoHitl={() => dispatch({ type: 'SET_INNER_TAB', tab: 2 })}
           onGoTrace={() => dispatch({ type: 'SET_INNER_TAB', tab: 1 })}
         />
-        <div className="panel" style={{ flex: '0 0 200px', minHeight: 0 }}>
-          <div className="panel-header">
-            <span className="panel-title">协同通信拓扑</span>
-            <span style={{ marginLeft: 'auto', fontSize: 9, color: 'var(--text-muted)' }}>{state.coordinationDemo ? '演示' : '与动作联动'}</span>
-          </div>
-          <div style={{ height: 'calc(100% - 34px)' }}>
-            <TopologyGraph agents={state.agents} selectedAgent={state.selectedAgent} />
-          </div>
-        </div>
         <div className="panel" style={{ flex: '0 0 180px', minHeight: 0, overflow: 'hidden' }}>
-          <StageBoard stages={state.stages} cycle={state.cycle} tickMs={state.tickMs} />
+          {(hasBackendResult || hasTrace) ? (
+            <StageBoard stages={state.stages} cycle={state.cycle} />
+          ) : (
+            <div style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
+              <div className="panel-header">
+                <span className="panel-title">执行阶段</span>
+                <span style={{ marginLeft: 'auto', fontSize: 9, color: 'var(--text-muted)' }}>等待后端</span>
+              </div>
+              <div style={{ padding: '12px 14px', fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.65 }}>
+                只有工作流返回真实 `_node_trace` 后，这里才展示阶段推进，不再播放本地模拟编排。
+              </div>
+            </div>
+          )}
         </div>
         <div className="panel" style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
-          <EventTimelinePanel events={state.events} />
+          {(hasBackendResult || hasEvents) ? (
+            <EventTimelinePanel events={state.events} />
+          ) : (
+            <div style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
+              <div className="panel-header">
+                <span className="panel-title">事件流</span>
+                <span style={{ marginLeft: 'auto', fontSize: 9, color: 'var(--text-muted)' }}>WebSocket / Workflow</span>
+              </div>
+              <div style={{ padding: '12px 14px', fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.65 }}>
+                等待真实工作流启动后写入事件。
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
-      {/* RIGHT: consensus + kpi + radar + workbench */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minHeight: 0, overflow: 'hidden' }}>
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, flexShrink: 0 }}>
-          <div className="panel" style={{ minHeight: 220 }}>
-            <ConsensusPanel consensusScore={state.consensusScore} kpi={state.kpi} />
-          </div>
-          <div className="panel" style={{ minHeight: 220 }}>
-            <AgentRadarPanel agent={selectedAgent} />
-          </div>
-        </div>
-        <div className="panel" style={{ flexShrink: 0 }}>
-          <AgentGridPanel agents={state.agents} selectedAgent={state.selectedAgent} onSelect={id => dispatch({ type: 'SELECT_AGENT', agentId: id })} columns={2} />
-        </div>
         <div className="panel" style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
-          <WorkbenchPanel state={state} scenario={scenario} onScenarioChange={id => dispatch({ type: 'RESET_SCENARIO', scenarioId: id })} onToggleRunning={() => dispatch({ type: 'TOGGLE_RUNNING' })} onTickChange={ms => dispatch({ type: 'SET_TICK', tickMs: ms })} onRunBackend={runBackendMission} onRunStream={runBackendMissionStream} missionHistory={missionHistory} onClearBackend={() => dispatch({ type: 'CLEAR_BACKEND' })} />
+          <WorkbenchPanel
+            state={state}
+            scenario={scenario}
+            onScenarioChange={id => dispatch({ type: 'RESET_SCENARIO', scenarioId: id })}
+            onRunBackend={runBackendMission}
+            onRunStream={runBackendMissionStream}
+            missionHistory={missionHistory}
+            onClearBackend={() => dispatch({ type: 'CLEAR_BACKEND' })}
+            onLoadMission={loadMissionDetail}
+            onRefreshOverview={refreshOverview}
+            onRefreshHistory={refreshHistory}
+          />
         </div>
       </div>
     </div>
@@ -2081,14 +2689,6 @@ export default function AgentSystem() {
   const reconnectTimerRef = useRef(null);
   const [hitlApplyLoading, setHitlApplyLoading] = useState(false);
   const scenario = useMemo(() => getScenarioById(state.scenarioId), [state.scenarioId]);
-  const selectedAgent = useMemo(() => state.agents.find(a => a.id === state.selectedAgent) || state.agents[0], [state.agents, state.selectedAgent]);
-
-  // Tick
-  useEffect(() => {
-    if (!state.running) return;
-    const timer = setInterval(() => dispatch({ type: 'TICK' }), state.tickMs);
-    return () => clearInterval(timer);
-  }, [state.running, state.tickMs]);
 
   // WebSocket
   useEffect(() => {
@@ -2105,7 +2705,21 @@ export default function AgentSystem() {
         const ws = new WebSocket(wsUrl);
         wsRef.current = ws;
         ws.onopen = () => { if (disposed) return; dispatch({ type: 'WS_STATUS', connected: true, reconnecting: false }); try { ws.send('ping'); } catch {} };
-        ws.onmessage = (e) => { if (disposed) return; try { const p = JSON.parse(e.data); if (p?.type === 'heartbeat' || p?.type === 'pong') { dispatch({ type: 'WS_STATUS', connected: true, reconnecting: false }); return; } dispatch({ type: 'WS_EVENT', payload: p }); } catch {} };
+        ws.onmessage = (e) => {
+          if (disposed) return;
+          try {
+            const p = JSON.parse(e.data);
+            if (p?.type === 'heartbeat' || p?.type === 'pong') {
+              dispatch({ type: 'WS_STATUS', connected: true, reconnecting: false });
+              return;
+            }
+            if (p?.type === 'workflow_completed') {
+              loadMissionHistory();
+              loadAgentOverview();
+            }
+            dispatch({ type: 'WS_EVENT', payload: p });
+          } catch {}
+        };
         ws.onerror = () => { if (!disposed) dispatch({ type: 'WS_STATUS', connected: false, reconnecting: true }); };
         ws.onclose = () => { if (!disposed) { dispatch({ type: 'WS_STATUS', connected: false, reconnecting: true }); scheduleReconnect(); } };
       } catch { dispatch({ type: 'WS_STATUS', connected: false, reconnecting: true }); scheduleReconnect(); }
@@ -2121,15 +2735,49 @@ export default function AgentSystem() {
     horizons_min: scenario.horizons, location: scenario.location, max_revision_rounds: 2,
   }), [scenario]);
 
-  // 加载任务历史
-  const loadMissionHistory = useCallback(() => {
-    fetch(`${BACKEND_URL}/agents/missions?limit=20`)
+  const loadAgentOverview = useCallback(() => {
+    fetch(`${BACKEND_URL}/agents/overview`)
       .then(r => r.json())
-      .then(d => dispatch({ type: 'MISSION_HISTORY_LOADED', missions: d.missions || [] }))
+      .then(d => dispatch({ type: 'OVERVIEW_LOADED', payload: d }))
       .catch(() => {});
   }, []);
 
-  useEffect(() => { loadMissionHistory(); }, [loadMissionHistory]);
+  // 加载任务历史
+  const loadMissionHistory = useCallback(() => {
+    return fetch(`${BACKEND_URL}/agents/missions?limit=20`)
+      .then(r => r.json())
+      .then(d => {
+        const missions = d.missions || [];
+        dispatch({ type: 'MISSION_HISTORY_LOADED', missions });
+        return missions;
+      })
+      .catch(() => []);
+  }, []);
+
+  const loadMissionDetail = useCallback(async (missionId) => {
+    if (!missionId) return;
+    try {
+      const res = await fetch(`${BACKEND_URL}/agents/missions/${missionId}`);
+      if (!res.ok) {
+        const text = await res.text();
+        throw new Error(text || `${res.status}`);
+      }
+      const payload = await res.json();
+      dispatch({ type: 'BACKEND_SUCCESS', payload: normalizeMissionDetailPayload(payload) });
+      dispatch({ type: 'HITL_SYNCED_FROM_BACKEND', decisions: payload.hitl_decisions || [] });
+    } catch (err) {
+      dispatch({ type: 'BACKEND_ERROR', error: `加载历史任务失败：${err.message}` });
+    }
+  }, []);
+
+  useEffect(() => {
+    loadAgentOverview();
+    loadMissionHistory().then(missions => {
+      if (!state.backend.result?.workflow_state?.mission_id && missions.length > 0) {
+        loadMissionDetail(missions[0].mission_id);
+      }
+    });
+  }, [loadAgentOverview, loadMissionHistory, loadMissionDetail]);
 
   // 标准 POST /agents/run
   const runBackendMission = useCallback(async () => {
@@ -2143,10 +2791,11 @@ export default function AgentSystem() {
       const payload = await res.json();
       dispatch({ type: 'BACKEND_SUCCESS', payload });
       loadMissionHistory();
+      loadAgentOverview();
     } catch (err) {
       dispatch({ type: 'BACKEND_ERROR', error: `调用失败：${err.message}。请确认后端已在 ${BACKEND_URL} 启动。` });
     }
-  }, [_buildRunBody, loadMissionHistory]);
+  }, [_buildRunBody, loadMissionHistory, loadAgentOverview]);
 
   // SSE 流式 POST /agents/run/stream
   const runBackendMissionStream = useCallback(async () => {
@@ -2169,7 +2818,7 @@ export default function AgentSystem() {
         for (const line of lines) {
           if (!line.startsWith('data: ')) continue;
           const data = line.slice(6).trim();
-          if (data === '[DONE]') { loadMissionHistory(); return; }
+          if (data === '[DONE]') { loadMissionHistory(); loadAgentOverview(); return; }
           try {
             const obj = JSON.parse(data);
             if (obj.type === 'node_complete') {
@@ -2177,6 +2826,7 @@ export default function AgentSystem() {
             } else if (obj.type === 'workflow_result') {
               dispatch({ type: 'BACKEND_SUCCESS', payload: { workflow_state: obj.workflow_state } });
               loadMissionHistory();
+              loadAgentOverview();
             } else if (obj.type === 'error') {
               dispatch({ type: 'BACKEND_ERROR', error: obj.message });
             }
@@ -2186,7 +2836,7 @@ export default function AgentSystem() {
     } catch (err) {
       dispatch({ type: 'BACKEND_ERROR', error: `流式调用失败：${err.message}` });
     }
-  }, [_buildRunBody, loadMissionHistory]);
+  }, [_buildRunBody, loadMissionHistory, loadAgentOverview]);
 
   // HITL 决策（本地 + 持久化到后端）
   const handleHitlDecide = useCallback(async ({ riskId, action: act, reason }) => {
@@ -2214,12 +2864,13 @@ export default function AgentSystem() {
       if (data.workflow_state) {
         dispatch({ type: 'HITL_APPLY_SUCCESS', workflowState: data.workflow_state });
         loadMissionHistory();
+        loadAgentOverview();
       }
     } catch (err) {
       dispatch({ type: 'BACKEND_ERROR', error: `HITL 重跑失败：${err.message}` });
     }
     setHitlApplyLoading(false);
-  }, [state.backend.result, loadMissionHistory]);
+  }, [state.backend.result, loadMissionHistory, loadAgentOverview]);
 
   const hitlPendingCount = useMemo(() => {
     const workflow = state.backend.result?.workflow_state || {};
@@ -2227,15 +2878,10 @@ export default function AgentSystem() {
     return risks.filter(r => !state.hitl.decisions.some(d => d.riskId === r.id)).length;
   }, [state.backend.result, state.hitl]);
 
-  const allRisks = useMemo(() => {
-    const workflow = state.backend.result?.workflow_state || {};
-    return workflow.risk_register || [];
-  }, [state.backend.result]);
-
   return (
     <div style={{ height: '100%', display: 'flex', flexDirection: 'column', gap: 0, padding: '8px 10px 8px', overflow: 'hidden', background: 'var(--bg-primary)' }}>
       {/* Mission banner */}
-      <MissionBar state={state} scenario={scenario} />
+      <MissionBar state={state} scenario={scenario} overview={state.backend.overview} />
 
       {/* Inner tab navigation */}
       <InnerTabNav activeTab={state.innerTab} onTabChange={tab => dispatch({ type: 'SET_INNER_TAB', tab })} hitlPendingCount={hitlPendingCount} wsConnected={state.ws.connected} />
@@ -2243,7 +2889,17 @@ export default function AgentSystem() {
       {/* Tab content area */}
       <div style={{ flex: 1, minHeight: 0, background: 'rgba(0,10,24,0.4)', border: '1px solid rgba(0,195,255,0.15)', borderTop: 'none', borderRadius: '0 0 8px 8px', padding: '10px', overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
         {state.innerTab === 0 && (
-          <CoordinationTab state={state} dispatch={dispatch} scenario={scenario} selectedAgent={selectedAgent} runBackendMission={runBackendMission} runBackendMissionStream={runBackendMissionStream} missionHistory={state.missionHistory} />
+          <CoordinationTab
+            state={state}
+            dispatch={dispatch}
+            scenario={scenario}
+            runBackendMission={runBackendMission}
+            runBackendMissionStream={runBackendMissionStream}
+            missionHistory={state.missionHistory}
+            loadMissionDetail={loadMissionDetail}
+            refreshOverview={loadAgentOverview}
+            refreshHistory={loadMissionHistory}
+          />
         )}
 
         {state.innerTab === 1 && (
@@ -2255,7 +2911,13 @@ export default function AgentSystem() {
         )}
 
         {state.innerTab === 3 && (
-          <ChatPanel chatState={state.chat} scenario={scenario} consensusScore={state.consensusScore} dispatch={dispatch} />
+          <ChatPanel
+            chatState={state.chat}
+            scenario={scenario}
+            consensusScore={state.consensusScore}
+            backendResult={state.backend.result}
+            dispatch={dispatch}
+          />
         )}
       </div>
     </div>

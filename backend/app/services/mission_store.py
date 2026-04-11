@@ -122,6 +122,42 @@ def list_missions(settings, limit: int = 30) -> list[dict[str, Any]]:
     return [dict(r) for r in rows]
 
 
+def get_mission_overview(settings) -> dict[str, Any]:
+    with sqlite3.connect(str(settings.mission_db_path)) as conn:
+        conn.row_factory = sqlite3.Row
+        stats_row = conn.execute(
+            """
+            SELECT
+                COUNT(*) AS total_missions,
+                AVG(consensus_score) AS avg_consensus_score,
+                SUM(CASE WHEN risk_count > 0 THEN 1 ELSE 0 END) AS missions_with_risk,
+                MAX(created_at) AS latest_created_at
+            FROM missions
+            """
+        ).fetchone()
+        latest_row = conn.execute(
+            """
+            SELECT mission_id, dataset, scenario, consensus_score,
+                   revision_round, risk_count, speed_gain_pct,
+                   congestion_drop_pct, created_at
+            FROM missions
+            ORDER BY created_at DESC
+            LIMIT 1
+            """
+        ).fetchone()
+
+    stats = dict(stats_row or {})
+    latest = dict(latest_row) if latest_row else None
+    avg = stats.get("avg_consensus_score")
+    return {
+        "total_missions": int(stats.get("total_missions") or 0),
+        "avg_consensus_score": round(float(avg), 1) if avg is not None else None,
+        "missions_with_risk": int(stats.get("missions_with_risk") or 0),
+        "latest_created_at": stats.get("latest_created_at"),
+        "latest_mission": latest,
+    }
+
+
 def get_mission(settings, mission_id: str) -> dict[str, Any] | None:
     with sqlite3.connect(str(settings.mission_db_path)) as conn:
         conn.row_factory = sqlite3.Row

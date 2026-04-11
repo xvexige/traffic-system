@@ -14,6 +14,7 @@
 import asyncio
 import json
 import threading
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
@@ -31,6 +32,7 @@ from app.services.mission_store import (
     delete_hitl_decision,
     get_hitl_decisions,
     get_mission,
+    get_mission_overview,
     get_mission_request,
     list_missions,
     save_mission,
@@ -305,7 +307,93 @@ async def get_mission_api(
     m = get_mission(settings, mission_id)
     if not m:
         raise HTTPException(status_code=404, detail=f"任务 {mission_id} 不存在")
+    m["hitl_decisions"] = get_hitl_decisions(settings, mission_id)
     return m
+
+
+@router.get("/overview")
+async def agents_overview(settings: Settings = Depends(get_settings)):
+    import os
+
+    overview = get_mission_overview(settings)
+    placeholder = "your_dashscope_api_key"
+    llm_ready = bool(
+        (settings.qwen_api_key and settings.qwen_api_key != placeholder)
+        or os.environ.get("QWEN_API_KEY")
+        or os.environ.get("DASHSCOPE_API_KEY")
+        or os.environ.get("OPENAI_API_KEY")
+    )
+    mission_db_ready = Path(settings.mission_db_path).exists()
+    rag_db_ready = Path(settings.rag_db_path).exists()
+
+    return {
+        "summary": {
+            "ws_client_count": agent_event_bus.client_count,
+            "llm_ready": llm_ready,
+            "mission_db_ready": mission_db_ready,
+            "rag_db_ready": rag_db_ready,
+            "external_context_enabled": True,
+            **overview,
+        },
+        "capabilities": [
+            {
+                "id": "workflow_run",
+                "label": "标准协同运行",
+                "route": "/agents/run",
+                "method": "POST",
+                "available": True,
+                "description": "执行完整 LangGraph 工作流并返回最终结果。",
+            },
+            {
+                "id": "workflow_stream",
+                "label": "流式协同运行",
+                "route": "/agents/run/stream",
+                "method": "POST",
+                "available": True,
+                "description": "通过 SSE 实时返回节点执行进度和最终工作流结果。",
+            },
+            {
+                "id": "workflow_events",
+                "label": "协同事件订阅",
+                "route": "/agents/events/ws",
+                "method": "WS",
+                "available": True,
+                "description": "订阅任务开始、协同事件和任务完成广播。",
+            },
+            {
+                "id": "mission_history",
+                "label": "任务历史",
+                "route": "/agents/missions",
+                "method": "GET",
+                "available": mission_db_ready,
+                "description": "查询历史任务摘要与详情。",
+            },
+            {
+                "id": "hitl",
+                "label": "HITL 审批",
+                "route": "/agents/hitl/{mission_id}/decide",
+                "method": "POST",
+                "available": mission_db_ready,
+                "description": "对风险项进行 approve/reject/modify 并触发重跑。",
+            },
+            {
+                "id": "chat",
+                "label": "智能对话",
+                "route": "/chat/stream",
+                "method": "POST",
+                "available": True,
+                "description": "基于场景上下文进行流式问答。",
+            },
+            {
+                "id": "rag",
+                "label": "知识检索",
+                "route": "/rag/search",
+                "method": "POST",
+                "available": rag_db_ready,
+                "description": "检索本地知识库条目，辅助解释模型与策略。",
+            },
+        ],
+    }
 
 
 # ─── HITL 审批 ────────────────────────────────────────────────────────────────

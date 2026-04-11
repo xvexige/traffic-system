@@ -59,6 +59,13 @@ const EDGE_EDATA   = EDGES.map(e => {
 
 const DEFAULT_LAYERS = { sensors: true, edges: true, heatmap: true };
 
+function buildHeatDataset(points) {
+  return {
+    data: points.map(p => ({ lng: p[0], lat: p[1], count: p[2] })),
+    max: 1,
+  };
+}
+
 // ── Tooltip ──────────────────────────────────────────────────
 function SensorTooltip({ sensor, heatInfo, x, y }) {
   if (!sensor) return null;
@@ -265,6 +272,7 @@ function HorizonSelector({ horizon, onChange, loading }) {
 // ============================================================
 export default function MapView({ horizon: horizonProp = 1, sampleIdx = 47 }) {
   const wrapRef       = useRef(null);
+  const latestHeatRef = useRef({ points: [], visible: true });
   const chartRef      = useRef(null);
   const ecRef         = useRef(null);
   const amapRef       = useRef(null);
@@ -287,6 +295,12 @@ export default function MapView({ horizon: horizonProp = 1, sampleIdx = 47 }) {
   // 同步父组件传来的 horizon / sampleIdx
   useEffect(() => { setHorizon(horizonProp); }, [horizonProp]);
   useEffect(() => { setCurrentSample(sampleIdx); }, [sampleIdx]);
+  useEffect(() => {
+    latestHeatRef.current = {
+      points: heatPoints,
+      visible: layerVis.heatmap,
+    };
+  }, [heatPoints, layerVis.heatmap]);
 
   // ── 拉取热力图数据 ────────────────────────────────────────
   useEffect(() => {
@@ -441,7 +455,26 @@ export default function MapView({ horizon: horizonProp = 1, sampleIdx = 47 }) {
         if (amap) amap.setZoomAndCenter(Math.max(amap.getZoom(), 14), [s.lng, s.lat]);
       });
 
-      roInstance = new ResizeObserver(() => chart.resize());
+      roInstance = new ResizeObserver(() => {
+        chart.resize();
+        const amap = amapRef.current;
+        if (amap) {
+          try {
+            amap.resize();
+          } catch {}
+        }
+
+        const layer = heatLayerRef.current;
+        const { points, visible } = latestHeatRef.current;
+        if (layer && visible && points.length > 0) {
+          requestAnimationFrame(() => {
+            try {
+              layer.setDataSet(buildHeatDataset(points));
+              layer.show();
+            } catch {}
+          });
+        }
+      });
       roInstance.observe(chartRef.current);
 
     }).catch(err => console.error('[MapView]', err));
@@ -464,10 +497,7 @@ export default function MapView({ horizon: horizonProp = 1, sampleIdx = 47 }) {
     if (!layer) {
       // 插件尚未加载完成，暂存数据等初始化后使用
       if (show) {
-        heatLayerRef._pendingData = {
-          data: heatPoints.map(p => ({ lng: p[0], lat: p[1], count: p[2] })),
-          max: 1,
-        };
+        heatLayerRef._pendingData = buildHeatDataset(heatPoints);
       } else {
         heatLayerRef._pendingData = null;
       }
@@ -479,10 +509,7 @@ export default function MapView({ horizon: horizonProp = 1, sampleIdx = 47 }) {
       return;
     }
 
-    layer.setDataSet({
-      data: heatPoints.map(p => ({ lng: p[0], lat: p[1], count: p[2] })),
-      max: 1,
-    });
+    layer.setDataSet(buildHeatDataset(heatPoints));
     layer.show();
   }, [heatPoints, layerVis.heatmap]);
 

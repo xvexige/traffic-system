@@ -24,6 +24,10 @@ class AgentEventBus:
         self._clients: set[WebSocket] = set()
         self._lock = asyncio.Lock()
 
+    @property
+    def client_count(self) -> int:
+        return len(self._clients)
+
     async def connect(self, websocket: WebSocket) -> None:
         await websocket.accept()
         async with self._lock:
@@ -107,4 +111,3 @@ class AgentEventBus:
 
 
 agent_event_bus = AgentEventBus()
-

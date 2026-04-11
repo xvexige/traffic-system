@@ -37,14 +37,15 @@ def _timed(
     """包装 Agent 函数，执行后记录耗时并追加到 _node_trace，可选触发 SSE 回调。"""
 
     def wrapper(state: TrafficState) -> TrafficState:
-        t0 = time.time()
+        t0_wall_ms = time.time_ns() / 1_000_000
+        t0_perf = time.perf_counter_ns()
         result = func(state)
-        duration_ms = int((time.time() - t0) * 1000)
+        duration_ms = round((time.perf_counter_ns() - t0_perf) / 1_000_000, 3)
 
         trace: list[NodeTraceEntry] = list(state.get("_node_trace") or [])
         entry: NodeTraceEntry = {
             "node": func.__name__,
-            "start_ms": int(t0 * 1000),
+            "start_ms": round(t0_wall_ms, 3),
             "duration_ms": duration_ms,
             "status": "completed",
         }
@@ -58,7 +59,7 @@ def _timed(
                         "type": "node_complete",
                         "node": func.__name__,
                         "duration_ms": duration_ms,
-                        "start_ms": int(t0 * 1000),
+                        "start_ms": round(t0_wall_ms, 3),
                         "ts": _now_iso(),
                     }
                 )

@@ -45,8 +45,8 @@ class RiskItem(TypedDict, total=False):
 class NodeTraceEntry(TypedDict, total=False):
     """单个 LangGraph 节点的执行时间记录。"""
     node: str
-    start_ms: int       # epoch milliseconds
-    duration_ms: int
+    start_ms: float     # epoch milliseconds, supports sub-ms precision
+    duration_ms: float
     status: str         # completed | error
 
 
