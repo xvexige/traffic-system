@@ -6,7 +6,7 @@ import { REAL_TIME_KPI } from '../data/trafficData';
 // Industrial-style header with real-time status indicators
 // ============================================================
 
-const TABS = [
+const BASE_TABS = [
   {
     id: 'dashboard',
     label: '智慧大屏',
@@ -32,13 +32,18 @@ const TABS = [
   },
   {
     id: 'agent',
-    label: 'Agent 系统',
+    label: 'Agent 控制中心',
     icon: (
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-        <circle cx="12" cy="12" r="3" />
-        <path d="M12 2v3M12 19v3M4.22 4.22l2.12 2.12M17.66 17.66l2.12 2.12M2 12h3M19 12h3M4.22 19.78l2.12-2.12M17.66 6.34l2.12-2.12" />
+        <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2z" />
+        <path d="M8 12h8M12 8v8" />
+        <circle cx="8" cy="12" r="1.5" fill="currentColor" />
+        <circle cx="16" cy="12" r="1.5" fill="currentColor" />
+        <circle cx="12" cy="8" r="1.5" fill="currentColor" />
+        <circle cx="12" cy="16" r="1.5" fill="currentColor" />
       </svg>
     ),
+    highlight: true,
   },
 ];
 
@@ -104,9 +109,25 @@ function StatusPill({ label, value, unit, color = 'blue', pulse = false }) {
   );
 }
 
-export default function Header({ activeTab, onTabChange }) {
+export default function Header({ activeTab, onTabChange, enableExternalMonitor = false }) {
   const time = useRealTimeClock();
   const [kpi, setKpi] = useState(REAL_TIME_KPI);
+  const tabs = enableExternalMonitor
+    ? [
+        ...BASE_TABS,
+        {
+          id: 'external-monitor',
+          label: '抓取监控',
+          icon: (
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <path d="M3 12h5l2 5 4-10 2 5h5" />
+              <circle cx="6" cy="6" r="2" />
+              <circle cx="18" cy="18" r="2" />
+            </svg>
+          ),
+        },
+      ]
+    : BASE_TABS;
 
   // Simulate real-time KPI updates
   useEffect(() => {
@@ -193,7 +214,7 @@ export default function Header({ activeTab, onTabChange }) {
 
         {/* Tab Navigation */}
         <nav style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
-          {TABS.map(tab => (
+          {tabs.map(tab => (
             <button
               key={tab.id}
               onClick={() => onTabChange(tab.id)}
@@ -203,18 +224,25 @@ export default function Header({ activeTab, onTabChange }) {
                 gap: 6,
                 padding: '6px 14px',
                 background: activeTab === tab.id
-                  ? 'rgba(0,195,255,0.15)'
-                  : 'transparent',
-                border: `1px solid ${activeTab === tab.id ? 'rgba(0,195,255,0.6)' : 'rgba(0,195,255,0.12)'}`,
+                  ? (tab.highlight ? 'rgba(0,255,200,0.12)' : 'rgba(0,195,255,0.15)')
+                  : tab.highlight ? 'rgba(0,255,200,0.04)' : 'transparent',
+                border: `1px solid ${activeTab === tab.id
+                  ? (tab.highlight ? 'rgba(0,255,200,0.7)' : 'rgba(0,195,255,0.6)')
+                  : tab.highlight ? 'rgba(0,255,200,0.25)' : 'rgba(0,195,255,0.12)'}`,
                 borderRadius: 4,
-                color: activeTab === tab.id ? '#00c3ff' : 'var(--text-secondary)',
+                color: activeTab === tab.id
+                  ? (tab.highlight ? '#00ffc8' : '#00c3ff')
+                  : tab.highlight ? 'rgba(0,255,200,0.7)' : 'var(--text-secondary)',
                 fontSize: 12,
                 fontWeight: activeTab === tab.id ? 600 : 400,
                 cursor: 'pointer',
                 transition: 'all 0.2s ease',
                 fontFamily: 'var(--font-sans)',
-                boxShadow: activeTab === tab.id ? '0 0 12px rgba(0,195,255,0.25)' : 'none',
+                boxShadow: activeTab === tab.id
+                  ? (tab.highlight ? '0 0 14px rgba(0,255,200,0.3)' : '0 0 12px rgba(0,195,255,0.25)')
+                  : 'none',
                 letterSpacing: '0.03em',
+                position: 'relative',
               }}
             >
               <span style={{ opacity: activeTab === tab.id ? 1 : 0.6 }}>{tab.icon}</span>

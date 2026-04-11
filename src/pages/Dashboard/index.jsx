@@ -9,17 +9,25 @@ import BottomTimeline from './BottomTimeline.jsx';
 // Layout: [Left Panel | Map | Right Panel] + Bottom Timeline
 // ============================================================
 
+// predWindow → DCRNN horizon 对应关系
+const PRED_TO_HORIZON = { 0: 1, 15: 3, 30: 6, 60: 12 };
+
 export default function Dashboard() {
-  const [timeOffset, setTimeOffset] = useState(0);
+  const [timeOffset, setTimeOffset]     = useState(0);
   const [showPrediction, setShowPrediction] = useState(false);
+  // 新增：预测时域（分钟）和时间轴样本索引
+  const [predWindow, setPredWindow]     = useState(0);   // 0/15/30/60
+  const [sampleIdx,  setSampleIdx]      = useState(47);  // 0-47，对应离线测试集
 
   const handleTimeChange = useCallback((timeIdx) => {
-    setTimeOffset(timeIdx * 30); // convert to minutes
+    setTimeOffset(timeIdx * 30);
+    setSampleIdx(timeIdx % 48);   // 映射到 offline_heatmap 的 48 个样本
   }, []);
 
   const handlePredictionMode = useCallback((windowMinutes) => {
     setShowPrediction(windowMinutes > 0);
     setTimeOffset(windowMinutes);
+    setPredWindow(windowMinutes);
   }, []);
 
   return (
@@ -61,6 +69,9 @@ export default function Dashboard() {
           <MapView
             timeOffset={timeOffset}
             showPrediction={showPrediction}
+            predWindow={predWindow}
+            sampleIdx={sampleIdx}
+            horizon={PRED_TO_HORIZON[predWindow] ?? 1}
           />
         </div>
 

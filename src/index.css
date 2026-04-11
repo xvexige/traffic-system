@@ -742,6 +742,149 @@ html, body {
   color: var(--text-primary);
 }
 
+.chat-bubble-md {
+  white-space: normal;
+  max-width: min(80%, 720px);
+}
+
+/* Markdown 渲染（聊天 / 报告） */
+.markdown-body {
+  font-size: 12px;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.markdown-body > *:first-child {
+  margin-top: 0;
+}
+
+.markdown-body > *:last-child {
+  margin-bottom: 0;
+}
+
+.markdown-body p {
+  margin: 0 0 0.55em;
+  line-height: 1.65;
+}
+
+.markdown-body h1,
+.markdown-body h2,
+.markdown-body h3,
+.markdown-body h4 {
+  margin: 0.75em 0 0.4em;
+  font-weight: 700;
+  color: var(--accent-cyan, #00ffc8);
+  line-height: 1.35;
+}
+
+.markdown-body h1 { font-size: 1.25em; border-bottom: 1px solid rgba(0, 195, 255, 0.2); padding-bottom: 0.25em; }
+.markdown-body h2 { font-size: 1.12em; }
+.markdown-body h3 { font-size: 1.05em; }
+.markdown-body h4 { font-size: 1em; }
+
+.markdown-body ul,
+.markdown-body ol {
+  margin: 0.35em 0 0.55em;
+  padding-left: 1.35em;
+}
+
+.markdown-body li {
+  margin: 0.2em 0;
+}
+
+.markdown-body li > p {
+  margin: 0;
+}
+
+.markdown-body blockquote {
+  margin: 0.5em 0;
+  padding: 0.35em 0 0.35em 0.75em;
+  border-left: 3px solid rgba(0, 195, 255, 0.45);
+  background: rgba(0, 195, 255, 0.06);
+  color: var(--text-secondary);
+}
+
+.markdown-body a {
+  color: var(--accent-blue);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.markdown-body a:hover {
+  color: var(--accent-cyan, #00ffc8);
+}
+
+.markdown-body code {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 0.92em;
+  padding: 0.12em 0.4em;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.35);
+  border: 1px solid rgba(0, 195, 255, 0.2);
+  color: #7ab8d8;
+}
+
+.markdown-body pre {
+  margin: 0.55em 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm, 6px);
+  background: rgba(0, 10, 24, 0.75);
+  border: 1px solid rgba(0, 195, 255, 0.2);
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+.markdown-body pre code {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 0.95em;
+  white-space: pre;
+}
+
+.markdown-body hr {
+  border: none;
+  height: 1px;
+  margin: 0.85em 0;
+  background: linear-gradient(90deg, transparent, rgba(0, 195, 255, 0.35), transparent);
+}
+
+.markdown-body table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.55em 0;
+  font-size: 0.95em;
+}
+
+.markdown-body th,
+.markdown-body td {
+  border: 1px solid rgba(0, 195, 255, 0.18);
+  padding: 6px 8px;
+  text-align: left;
+}
+
+.markdown-body th {
+  background: rgba(0, 195, 255, 0.12);
+  color: #00c3ff;
+  font-weight: 600;
+}
+
+.markdown-body tr:nth-child(even) td {
+  background: rgba(0, 195, 255, 0.04);
+}
+
+.markdown-body strong {
+  color: var(--text-primary);
+  font-weight: 700;
+}
+
+.markdown-body img {
+  max-width: 100%;
+  border-radius: 6px;
+  margin: 0.35em 0;
+}
+
 .chat-input-area {
   padding: 10px;
   border-top: 1px solid var(--border-subtle);
@@ -961,3 +1104,174 @@ html, body {
 .gap-sm { gap: var(--gap-sm); }
 .gap-md { gap: var(--gap-md); }
 .gap-lg { gap: var(--gap-lg); }
+
+/* ============================================================
+   INNER TAB NAVIGATION
+   ============================================================ */
+
+.inner-tab-nav {
+  display: flex;
+  background: rgba(0, 10, 24, 0.6);
+  border-radius: 8px 8px 0 0;
+  border: 1px solid rgba(0, 195, 255, 0.15);
+  border-bottom: none;
+  overflow: hidden;
+}
+
+.inner-tab-btn {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 10px 16px;
+  background: transparent;
+  border: none;
+  border-right: 1px solid rgba(0, 195, 255, 0.1);
+  border-bottom: 2px solid transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 400;
+  transition: all 0.2s ease;
+  font-family: var(--font-sans);
+}
+
+.inner-tab-btn:last-child {
+  border-right: none;
+}
+
+.inner-tab-btn:hover {
+  background: rgba(0, 195, 255, 0.06);
+  color: var(--text-secondary);
+}
+
+.inner-tab-btn.active {
+  background: rgba(0, 195, 255, 0.12);
+  border-bottom-color: var(--accent-blue);
+  color: var(--accent-blue);
+  font-weight: 700;
+}
+
+/* ============================================================
+   LANGGRAPH DAG ANIMATIONS
+   ============================================================ */
+
+@keyframes node-glow {
+  0%, 100% { filter: drop-shadow(0 0 4px currentColor); opacity: 1; }
+  50% { filter: drop-shadow(0 0 12px currentColor); opacity: 0.85; }
+}
+
+@keyframes flow-particle {
+  0% { stroke-dashoffset: 30; opacity: 0.8; }
+  100% { stroke-dashoffset: 0; opacity: 1; }
+}
+
+@keyframes edge-active {
+  0% { stroke-dashoffset: 20; }
+  100% { stroke-dashoffset: 0; }
+}
+
+/* ============================================================
+   HITL RISK CARDS
+   ============================================================ */
+
+.risk-card {
+  border-radius: 8px;
+  overflow: hidden;
+  transition: all 0.3s ease;
+}
+
+.risk-card:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3);
+}
+
+.hitl-approve-btn {
+  padding: 7px 0;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 600;
+  transition: all 0.2s;
+  letter-spacing: 0.03em;
+  font-family: var(--font-sans);
+}
+
+.hitl-approve-btn:hover {
+  filter: brightness(1.2);
+  transform: translateY(-1px);
+}
+
+/* ============================================================
+   TRACE / GANTT
+   ============================================================ */
+
+.trace-bar {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  border-radius: 3px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-right: 4px;
+  transition: width 0.5s ease;
+}
+
+.trace-bar.running {
+  animation: trace-pulse 1.5s ease-in-out infinite;
+}
+
+@keyframes trace-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.7; }
+}
+
+/* ============================================================
+   STREAMING CURSOR
+   ============================================================ */
+
+.streaming-cursor {
+  display: inline-block;
+  width: 2px;
+  height: 14px;
+  background: var(--accent-blue);
+  margin-left: 2px;
+  animation: breathe 0.8s ease-in-out infinite;
+  vertical-align: middle;
+  border-radius: 1px;
+}
+
+/* ============================================================
+   MISSION BAR
+   ============================================================ */
+
+.mission-bar-kpi {
+  display: flex;
+  align-items: baseline;
+  gap: 3px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: rgba(0, 195, 255, 0.04);
+  border: 1px solid rgba(0, 195, 255, 0.1);
+}
+
+/* ============================================================
+   PANEL GLOW VARIANTS
+   ============================================================ */
+
+.panel-glow-green {
+  border-color: rgba(57, 255, 106, 0.3) !important;
+  box-shadow: 0 0 20px rgba(57, 255, 106, 0.08);
+}
+
+.panel-glow-orange {
+  border-color: rgba(255, 149, 0, 0.3) !important;
+  box-shadow: 0 0 20px rgba(255, 149, 0, 0.08);
+}
+
+.panel-glow-red {
+  border-color: rgba(255, 59, 59, 0.3) !important;
+  box-shadow: 0 0 20px rgba(255, 59, 59, 0.08);
+}

@@ -5,6 +5,10 @@ import Header from './components/Header.jsx';
 const Dashboard = lazy(() => import('./pages/Dashboard/index.jsx'));
 const DataViz = lazy(() => import('./pages/DataViz/index.jsx'));
 const AgentSystem = lazy(() => import('./pages/AgentSystem/index.jsx'));
+const ExternalMonitor = lazy(() => import('./pages/ExternalMonitor/index.jsx'));
+
+// 后期要关掉抓取监控页时，把这里改成 false 即可。
+const ENABLE_EXTERNAL_MONITOR = true;
 
 function PageLoader() {
   return (
@@ -71,12 +75,17 @@ export default function App() {
 
   return (
     <div className="sys-layout">
-      <Header activeTab={activeTab} onTabChange={setActiveTab} />
+      <Header
+        activeTab={activeTab}
+        onTabChange={setActiveTab}
+        enableExternalMonitor={ENABLE_EXTERNAL_MONITOR}
+      />
       <main className="content-area" style={{ position: 'relative', zIndex: 1 }}>
         <Suspense fallback={<PageLoader />}>
           {activeTab === 'dashboard' && <Dashboard />}
           {activeTab === 'dataviz' && <DataViz />}
           {activeTab === 'agent' && <AgentSystem />}
+          {ENABLE_EXTERNAL_MONITOR && activeTab === 'external-monitor' && <ExternalMonitor />}
         </Suspense>
       </main>
     </div>
