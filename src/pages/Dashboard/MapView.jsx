@@ -143,7 +143,7 @@ function NavControls({ zoom, onZoom, onFitAll, onNorth }) {
 }
 
 // ── 图层控制 ──────────────────────────────────────────────────
-function LayerControls({ layers, onToggle, heatmapStatus }) {
+function LayerControls({ layers, onToggle, heatmapStatus, heatSourceLabel, isLiveModel }) {
   const defs = [
     { id: 'heatmap', label: '拥堵热力图 (DCRNN)', color: '#ff6030' },
     { id: 'sensors', label: `传感器节点 (${SENSORS.length})`, color: '#00c3ff' },
@@ -170,10 +170,14 @@ function LayerControls({ layers, onToggle, heatmapStatus }) {
         {/* 热力图状态指示 */}
         <div style={{ marginTop: 8, paddingTop: 8, borderTop: '1px solid rgba(255,255,255,0.07)',
           fontSize: 9, color: 'rgba(255,255,255,0.28)', lineHeight: 1.8 }}>
-          源: DCRNN METR-LA<br/>
+          源: {heatSourceLabel || '未知数据源'}<br/>
           <span style={{ color: heatmapStatus === 'ok' ? '#39ff6a' : heatmapStatus === 'loading' ? '#ffc800' : '#ff4040' }}>
             {heatmapStatus === 'ok' ? '● 热力图已加载' :
              heatmapStatus === 'loading' ? '◌ 加载中...' : '✕ 数据加载失败'}
+          </span>
+          <br/>
+          <span style={{ color: isLiveModel ? '#00ffc8' : '#ff9500' }}>
+            {isLiveModel ? '模型链路: 在线推理' : '模型链路: 离线回放'}
           </span>
         </div>
       </div>

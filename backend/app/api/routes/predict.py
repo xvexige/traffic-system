@@ -4,6 +4,7 @@ from functools import lru_cache
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
+import requests
 
 from app.core.config import Settings, get_settings
 from app.schemas.predict import PredictRequest, PredictResponse
@@ -35,6 +36,27 @@ def _load_sensor_meta(bundle_path: str) -> list[dict]:
         return json.load(f)
 
 
+def _fetch_infer_service_heatmap(settings: Settings, horizon: int) -> dict | None:
+    url = f"{settings.infer_service_url.rstrip('/')}/heatmap"
+    try:
+        response = requests.get(
+            url,
+            params={"horizon": horizon},
+            timeout=min(settings.infer_service_timeout, 10),
+        )
+        response.raise_for_status()
+        payload = response.json()
+        if not isinstance(payload.get("points"), list) or not payload["points"]:
+            return None
+        payload["source"] = "infer_service"
+        payload["source_label"] = "在线推理服务"
+        payload["backend"] = "dcrnn"
+        payload["is_live_model"] = True
+        return payload
+    except Exception:
+        return None
+
+
 # ────────────── 路由 ──────────────
 
 @router.post("", response_model=PredictResponse)
@@ -59,6 +81,12 @@ def get_heatmap(
     返回指定 horizon 下 207 个传感器的预测速度与热力值。
     sample=-1 取最后一个样本（最近时刻）。
     """
+    predictor_backend = settings.predictor_backend.strip().lower()
+    if predictor_backend == "dcrnn":
+        proxied_payload = _fetch_infer_service_heatmap(settings, horizon)
+        if proxied_payload is not None:
+            return JSONResponse(proxied_payload)
+
     records = _load_offline_heatmap(settings.offline_heatmap_path)
     if not records:
         raise HTTPException(
@@ -97,6 +125,10 @@ def get_heatmap(
         "sample_index": target_sample,
         "total_samples": len(sample_indices),
         "points": entry["points"],
+        "source": "offline_heatmap",
+        "source_label": "离线热力图回放",
+        "backend": predictor_backend,
+        "is_live_model": False,
     })
 
 
